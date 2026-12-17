@@ -34,6 +34,7 @@ type episodeEntry struct {
 	splitOrig   string
 	titleTokens []string
 	origTokens  []string
+	nameForms   []epNameForm
 	airDate     time.Time
 	hasAirDate  bool
 	airYear     int
@@ -297,6 +298,7 @@ func buildWorkEntry(w CatalogueWorkData, titleTokenMap map[string][]prenormalize
 			splitOrig:   NormalizeText(ep.OriginalTitle, false),
 			titleTokens: Tokenize(ep.Title),
 			origTokens:  Tokenize(ep.OriginalTitle),
+			nameForms:   buildEpisodeNameForms(ep.Title, ep.OriginalTitle),
 		}
 		if ep.AirDate != "" {
 			if dt, ok := parseDate(ep.AirDate); ok {

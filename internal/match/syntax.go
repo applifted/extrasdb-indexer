@@ -125,6 +125,8 @@ var (
 	)
 
 	phraseConnectorWords = setOf("of", "the", "and", "in", "on", "at", "to", "for", "with", "from", "till", "until", "a", "an")
+
+	syntaxInitialismsReplacer = strings.NewReplacer("U.S.A.", "USA", "U.S.", "US", "U.K.", "UK", "u.s.a.", "usa", "u.s.", "us", "u.k.", "uk")
 )
 
 // AnalyzeSyntax parses raw text preserving case, delimiters, and title segments.
@@ -135,7 +137,9 @@ func AnalyzeSyntax(raw string) SyntaxDoc {
 		return doc
 	}
 
-	folded = strings.NewReplacer("U.S.A.", "USA", "U.S.", "US", "U.K.", "UK", "u.s.a.", "usa", "u.s.", "us", "u.k.", "uk").Replace(folded)
+	if strings.ContainsRune(folded, '.') {
+		folded = syntaxInitialismsReplacer.Replace(folded)
+	}
 	runes := []rune(folded)
 	n := len(runes)
 

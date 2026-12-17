@@ -311,15 +311,26 @@ func NormalizeText(s string, collapseApostrophe bool) string {
 	return strings.TrimSpace(b.String())
 }
 
-func collapseDottedInitialisms(s string) string {
-	// Replace u.s.a., u.s., u.k. cleanly on non-alphanumeric boundaries.
-	replacer := strings.NewReplacer(
+var (
+	dottedInitialismsLowerReplacer = strings.NewReplacer(
 		"u.s.a.", "usa",
 		"u.s.a", "usa",
 		"u.s.", "us",
 		"u.k.", "uk",
 	)
-	return replacer.Replace(s)
+	dottedInitialismsUpperReplacer = strings.NewReplacer(
+		"U.S.A.", "USA",
+		"U.S.", "US",
+		"U.K.", "UK",
+	)
+)
+
+func collapseDottedInitialisms(s string) string {
+	if !strings.ContainsRune(s, '.') {
+		return s
+	}
+	// Replace u.s.a., u.s., u.k. cleanly on non-alphanumeric boundaries.
+	return dottedInitialismsLowerReplacer.Replace(s)
 }
 
 func isAlphaNum(r rune) bool {
@@ -543,7 +554,9 @@ func RawTokensPreserveCase(s string) []string {
 	if folded == "" {
 		return nil
 	}
-	folded = strings.NewReplacer("U.S.A.", "USA", "U.S.", "US", "U.K.", "UK").Replace(folded)
+	if strings.ContainsRune(folded, '.') {
+		folded = dottedInitialismsUpperReplacer.Replace(folded)
+	}
 	var tokens []string
 	var cur strings.Builder
 	for _, r := range folded {

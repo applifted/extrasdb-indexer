@@ -540,10 +540,12 @@ func expandOrList(matchStr string, a, b int) []int {
 	return out
 }
 
+var commaDashSpaceReplacer = strings.NewReplacer(",", " ", "-", " ")
+
 func extractAllInts(s string, minVal, maxVal int) []int {
 	seen := make(map[int]struct{})
 	var out []int
-	for _, f := range strings.Fields(strings.NewReplacer(",", " ", "-", " ").Replace(s)) {
+	for _, f := range strings.Fields(commaDashSpaceReplacer.Replace(s)) {
 		n, err := strconv.Atoi(f)
 		if err != nil {
 			continue
@@ -619,14 +621,16 @@ func matchEpisodeTitle(rawTitle string, w *workEntry, seasonFilter int) episodeT
 		bestMethod := ""
 		bestGenericSingle := false
 
-		candidates := buildEpisodeNameForms(ep.rec.Title, ep.rec.OriginalTitle)
+		candidates := ep.nameForms
+		if len(candidates) == 0 {
+			candidates = buildEpisodeNameForms(ep.rec.Title, ep.rec.OriginalTitle)
+		}
 		for _, cand := range candidates {
 			if cand.norm == "" {
 				continue
 			}
-			_, listedGeneric := genericSingleEpTitles[cand.norm]
 			candTokCount := len(cand.tokens)
-			isGenericSingle := candTokCount == 1 && (listedGeneric || isCommonDictionaryWord(cand.norm))
+			isGenericSingle := cand.isGenericSingle
 
 			// 1. Exact residual match (after removing show name + filler words).
 			if residualStr != "" && (residualStr == cand.norm || residualSplitStr == cand.splitNorm) {
@@ -643,7 +647,7 @@ func matchEpisodeTitle(rawTitle string, w *workEntry, seasonFilter int) episodeT
 			}
 
 			// 2. Contiguous phrase match inside full title (for >= 2 token titles, or non-generic single unique words >= 6 chars).
-			if candTokCount >= 2 || (!isGenericSingle && len([]rune(cand.norm)) >= 6) {
+			if candTokCount >= 2 || (!isGenericSingle && cand.normRuneLen >= 6) {
 				if ContainsPhrase(normCollapsed, cand.norm) || ContainsPhrase(normSplit, cand.splitNorm) {
 					score := 0.95
 					if candTokCount >= 2 {
@@ -659,15 +663,18 @@ func matchEpisodeTitle(rawTitle string, w *workEntry, seasonFilter int) episodeT
 			}
 
 			// 3. High-threshold fuzzy episode title match when residual or sliding window is close.
-			if len([]rune(cand.norm)) >= 6 && !isGenericSingle {
-				if residualStr != "" && len(residualTokens) <= candTokCount+2 {
-					sim := 0.5*TokenJaccard(residualTokens, cand.tokens) + 0.5*LevenshteinSimilarity(residualStr, cand.norm)
-					if sim >= 0.86 {
-						score := 0.86 + 0.08*sim
-						if score > bestScore {
-							bestScore = score
-							bestMethod = fmt.Sprintf("fuzzy residual episode title match %q (%.2f)", cand.raw, sim)
-							bestGenericSingle = false
+			if cand.normRuneLen >= 6 && !isGenericSingle {
+				if residualStr != "" && len(residualTokens) <= candTokCount+2 && hasAnyTokenOverlap(residualTokens, cand.tokens) {
+					jac := TokenJaccard(residualTokens, cand.tokens)
+					if jac >= 0.72 {
+						sim := 0.5*jac + 0.5*LevenshteinSimilarity(residualStr, cand.norm)
+						if sim >= 0.86 {
+							score := 0.86 + 0.08*sim
+							if score > bestScore {
+								bestScore = score
+								bestMethod = fmt.Sprintf("fuzzy residual episode title match %q (%.2f)", cand.raw, sim)
+								bestGenericSingle = false
+							}
 						}
 					}
 				}
@@ -677,11 +684,18 @@ func matchEpisodeTitle(rawTitle string, w *workEntry, seasonFilter int) episodeT
 				if candTokCount >= 2 && len(fullTokens) >= candTokCount {
 					for i := 0; i <= len(fullTokens)-candTokCount; i++ {
 						win := fullTokens[i : i+candTokCount]
+						if !hasAnyTokenOverlap(win, cand.tokens) {
+							continue
+						}
+						jac := TokenJaccard(win, cand.tokens)
+						if jac < 0.74 {
+							continue
+						}
 						winStr := strings.Join(win, " ")
 						if isCueOrInflectionCollision(win, winStr, cand.tokens, cand.norm, w.cuePhrases) {
 							continue
 						}
-						sim := 0.5*TokenJaccard(win, cand.tokens) + 0.5*LevenshteinSimilarity(winStr, cand.norm)
+						sim := 0.5*jac + 0.5*LevenshteinSimilarity(winStr, cand.norm)
 						if sim >= 0.87 {
 							score := 0.85 + 0.08*sim
 							if score > bestScore {
@@ -726,49 +740,58 @@ func matchEpisodeTitle(rawTitle string, w *workEntry, seasonFilter int) episodeT
 	}
 }
 
+func hasAnyTokenOverlap(a, b []string) bool {
+	for _, x := range a {
+		for _, y := range b {
+			if x == y {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 type epNameForm struct {
-	raw       string
-	norm      string
-	splitNorm string
-	tokens    []string
+	raw             string
+	norm            string
+	splitNorm       string
+	tokens          []string
+	normRuneLen     int
+	isGenericSingle bool
 }
 
 func buildEpisodeNameForms(title, orig string) []epNameForm {
 	var forms []epNameForm
 	seen := make(map[string]struct{})
+	appendForm := func(rawForm, splitSource, norm string) {
+		if norm == "" {
+			return
+		}
+		if _, ok := seen[norm]; ok {
+			return
+		}
+		seen[norm] = struct{}{}
+		toks := strings.Fields(norm)
+		_, listedGeneric := genericSingleEpTitles[norm]
+		forms = append(forms, epNameForm{
+			raw:             rawForm,
+			norm:            norm,
+			splitNorm:       NormalizeText(splitSource, false),
+			tokens:          toks,
+			normRuneLen:     len([]rune(norm)),
+			isGenericSingle: len(toks) == 1 && (listedGeneric || isCommonDictionaryWord(norm)),
+		})
+	}
 	add := func(raw string) {
 		raw = strings.TrimSpace(raw)
 		if raw == "" {
 			return
 		}
-		norm := NormalizeText(raw, true)
-		if norm == "" {
-			return
-		}
-		if _, ok := seen[norm]; !ok {
-			seen[norm] = struct{}{}
-			forms = append(forms, epNameForm{
-				raw:       raw,
-				norm:      norm,
-				splitNorm: NormalizeText(raw, false),
-				tokens:    strings.Fields(norm),
-			})
-		}
+		appendForm(raw, raw, NormalizeText(raw, true))
 		// Also strip "Chapter N: ..." prefixes common in Stranger Things, etc.
 		low := strings.ToLower(FoldUnicode(raw))
 		if stripped := reChapterPrefix.ReplaceAllString(low, ""); stripped != low {
-			sn := NormalizeText(stripped, true)
-			if sn != "" {
-				if _, ok := seen[sn]; !ok {
-					seen[sn] = struct{}{}
-					forms = append(forms, epNameForm{
-						raw:       strings.TrimSpace(stripped),
-						norm:      sn,
-						splitNorm: NormalizeText(stripped, false),
-						tokens:    strings.Fields(sn),
-					})
-				}
-			}
+			appendForm(strings.TrimSpace(stripped), stripped, NormalizeText(stripped, true))
 		}
 	}
 	add(title)
