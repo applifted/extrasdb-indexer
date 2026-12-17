@@ -344,45 +344,152 @@ func runInit(ctx context.Context, g globalOpts, subArgs []string, stdout io.Writ
 }
 
 func runCatalogue(ctx context.Context, g globalOpts, subArgs []string, stdout, stderr io.Writer) error {
-	if len(subArgs) == 0 || subArgs[0] != "import" {
-		return errors.New("usage: extrasdb-indexer catalogue import <shows.yaml>")
+	if len(subArgs) == 0 {
+		return errors.New("usage: extrasdb-indexer catalogue <import|generate> [flags]")
 	}
-	fs := flag.NewFlagSet("catalogue import", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	limitFlag := fs.Int("limit", 0, "override maximum shows imported from YAML (default: config catalogue.initial_limit)")
-	if err := fs.Parse(subArgs[1:]); err != nil {
-		return err
-	}
-	if fs.NArg() < 1 {
-		return errors.New("usage: extrasdb-indexer catalogue import <shows.yaml>")
-	}
-	showsPath := fs.Arg(0)
+	switch subArgs[0] {
+	case "import":
+		fs := flag.NewFlagSet("catalogue import", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		limitFlag := fs.Int("limit", 0, "override maximum shows imported from YAML (default: config catalogue.initial_limit)")
+		if err := fs.Parse(subArgs[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() < 1 {
+			return errors.New("usage: extrasdb-indexer catalogue import <shows.yaml>")
+		}
+		showsPath := fs.Arg(0)
 
-	return withService(ctx, g, true, stderr, func(_ *pipeline.Service, st *store.Store, cfg config.Config) error {
-		sf, err := catalogue.LoadShowsFile(showsPath)
-		if err != nil {
+		return withService(ctx, g, true, stderr, func(_ *pipeline.Service, st *store.Store, cfg config.Config) error {
+			sf, err := catalogue.LoadShowsFile(showsPath)
+			if err != nil {
+				return err
+			}
+			limit := *limitFlag
+			if limit <= 0 {
+				limit = cfg.Catalogue.InitialLimit
+			}
+			count, err := catalogue.ImportShows(ctx, st, sf, limit)
+			if err != nil {
+				return err
+			}
+			if g.JSON {
+				return writeJSON(stdout, map[string]any{"imported": count, "file": showsPath, "limit": limit})
+			}
+			_, err = fmt.Fprintf(stdout, "Imported %d catalogue shows from %s (limit=%d)\n", count, showsPath, limit)
 			return err
-		}
-		limit := *limitFlag
-		if limit <= 0 {
-			limit = cfg.Catalogue.InitialLimit
-		}
-		count, err := catalogue.ImportShows(ctx, st, sf, limit)
-		if err != nil {
-			return err
-		}
-		if g.JSON {
-			return writeJSON(stdout, map[string]any{"imported": count, "file": showsPath, "limit": limit})
-		}
-		_, err = fmt.Fprintf(stdout, "Imported %d catalogue shows from %s (limit=%d)\n", count, showsPath, limit)
+		})
+
+	case "generate":
+		return runCatalogueGenerate(ctx, g, subArgs[1:], stdout, stderr)
+
+	default:
+		return errors.New("usage: extrasdb-indexer catalogue <import|generate> [flags]")
+	}
+}
+
+func runCatalogueGenerate(ctx context.Context, g globalOpts, subArgs []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("catalogue generate", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	kindFlag := fs.String("kind", "both", "media kind: tv|movie|both")
+	strategyFlag := fs.String("strategy", "popularity", "TMDB discovery strategy: popularity|trending|top_rated|most_voted")
+	limitFlag := fs.Int("limit", 12, "maximum works per media kind")
+	sinceFlag := fs.Int("since", 2022, "minimum release year for popularity queries (0 to disable)")
+	minVotes := fs.Int("min-votes", 200, "minimum vote count filter")
+	outPath := fs.String("out", "./shows.studio.yaml", "output YAML path")
+	if err := fs.Parse(subArgs); err != nil {
 		return err
+	}
+
+	cfg, err := config.Load(g.ConfigPath, true, os.LookupEnv)
+	if err != nil {
+		return err
+	}
+	key := cfg.ResolveTMDBKey(os.LookupEnv)
+	if key == "" {
+		return provider.ErrTMDBDisabled
+	}
+
+	var kinds []domain.MediaKind
+	switch strings.ToLower(strings.TrimSpace(*kindFlag)) {
+	case "tv":
+		kinds = []domain.MediaKind{domain.MediaKindTV}
+	case "movie":
+		kinds = []domain.MediaKind{domain.MediaKindMovie}
+	case "both":
+		kinds = []domain.MediaKind{domain.MediaKindTV, domain.MediaKindMovie}
+	default:
+		return fmt.Errorf("invalid --kind %q (expected tv|movie|both)", *kindFlag)
+	}
+
+	tc := provider.NewTMDBClient(struct {
+		BaseURL    string
+		APIKey     string
+		Enabled    bool
+		CacheTTL   time.Duration
+		RPS        float64
+		Burst      int
+		HTTPClient *http.Client
+		Store      *store.Store
+	}{
+		BaseURL:  cfg.Providers.TMDB.BaseURL,
+		APIKey:   key,
+		Enabled:  true,
+		CacheTTL: cfg.TMDBRetentionDuration(),
+		RPS:      cfg.Providers.TMDB.RequestsPerSecond,
+		Burst:    cfg.Providers.TMDB.Burst,
 	})
+
+	seen := map[string]bool{}
+	var all []catalogue.ShowDefinition
+	for _, k := range kinds {
+		defs, err := tc.GenerateCatalogue(ctx, catalogue.GenerateOptions{
+			Strategy:       catalogue.GenerationStrategy(strings.ToLower(strings.TrimSpace(*strategyFlag))),
+			Kind:           k,
+			Limit:          *limitFlag,
+			MinVotes:       *minVotes,
+			MinReleaseYear: *sinceFlag,
+		})
+		if err != nil {
+			return err
+		}
+		for _, d := range defs {
+			keyID := d.Kind + ":" + d.TMDBID
+			if seen[keyID] {
+				continue
+			}
+			seen[keyID] = true
+			all = append(all, d)
+		}
+	}
+
+	sf := &catalogue.ShowsFile{
+		SchemaVersion: 1,
+		CatalogueName: "studio-" + strings.ToLower(strings.TrimSpace(*strategyFlag)),
+		AutoExpand:    false,
+		Shows:         all,
+	}
+	if err := catalogue.SaveShowsFile(*outPath, sf); err != nil {
+		return err
+	}
+	if g.JSON {
+		return writeJSON(stdout, map[string]any{
+			"generated": len(all),
+			"strategy":  *strategyFlag,
+			"kind":      *kindFlag,
+			"since":     *sinceFlag,
+			"out":       *outPath,
+		})
+	}
+	_, err = fmt.Fprintf(stdout, "Generated %d catalogue entries (%s/%s, since=%d) into %s\n", len(all), *kindFlag, *strategyFlag, *sinceFlag, *outPath)
+	return err
 }
 
 func runBootstrap(ctx context.Context, g globalOpts, subArgs []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("bootstrap", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	limit := fs.Int("limit", 0, "maximum shows to bootstrap (default: config catalogue.initial_limit)")
+	liveFlag := fs.Bool("live", false, "enable live TMDB API metadata resolution when TMDB_API_KEY is set")
 	fixturePath := fs.String("fixture-metadata", "./testdata/pilot/catalogue_metadata.json", "offline catalogue metadata fixture path when live TMDB is disabled")
 	if err := fs.Parse(subArgs); err != nil {
 		return err
@@ -404,7 +511,11 @@ func runBootstrap(ctx context.Context, g globalOpts, subArgs []string, stdout, s
 		var resolver catalogue.MetadataResolver
 		source := "fixture"
 		tmdbKey := cfg.ResolveTMDBKey(os.LookupEnv)
-		if cfg.Providers.TMDB.Enabled && tmdbKey != "" {
+		useLive := *liveFlag || cfg.Providers.TMDB.Enabled
+		if useLive {
+			if tmdbKey == "" {
+				return provider.ErrTMDBDisabled
+			}
 			source = "tmdb_live"
 			resolver = provider.NewTMDBClient(struct {
 				BaseURL    string
@@ -456,6 +567,11 @@ func runDiscover(ctx context.Context, g globalOpts, subArgs []string, stdout, st
 	channel := fs.String("channel", "", "creator channel name/key (triggers youtube discovery if --provider unset)")
 	targetedSearch := fs.Bool("search", false, "run show-targeted YouTube search when enabled")
 	maxPages := fs.Int("max-pages", 2, "maximum playlist/feed pages per creator")
+	limitFlag := fs.Int("limit", 0, "maximum enabled catalogue works to inspect (default: config catalogue.initial_limit)")
+	liveFlag := fs.Bool("live", false, "enable live TMDB API video discovery when TMDB_API_KEY is set")
+	officialOnly := fs.Bool("official-only", true, "on live TMDB discovery, keep only official studio videos")
+	skipPromos := fs.Bool("skip-promos", true, "on live TMDB discovery, skip trailers, teasers, and opening credits")
+	includeEpisodes := fs.Bool("include-episodes", false, "on live TMDB discovery, also query per-episode video lists")
 	fixtureMeta := fs.String("fixture-metadata", "./testdata/pilot/catalogue_metadata.json", "fixture metadata path for offline TMDB video extraction")
 	if err := fs.Parse(subArgs); err != nil {
 		return err
@@ -511,11 +627,19 @@ func runDiscover(ctx context.Context, g globalOpts, subArgs []string, stdout, st
 			return err
 
 		case "tmdb":
-			items, err := st.ListCatalogueItems(ctx, true, cfg.Catalogue.InitialLimit)
+			effLimit := *limitFlag
+			if effLimit <= 0 {
+				effLimit = cfg.Catalogue.InitialLimit
+			}
+			items, err := st.ListCatalogueItems(ctx, true, effLimit)
 			if err != nil {
 				return err
 			}
 			key := cfg.ResolveTMDBKey(os.LookupEnv)
+			useLive := *liveFlag || cfg.Providers.TMDB.Enabled
+			if useLive && key == "" {
+				return provider.ErrTMDBDisabled
+			}
 			tc := provider.NewTMDBClient(struct {
 				BaseURL    string
 				APIKey     string
@@ -528,7 +652,7 @@ func runDiscover(ctx context.Context, g globalOpts, subArgs []string, stdout, st
 			}{
 				BaseURL:  cfg.Providers.TMDB.BaseURL,
 				APIKey:   key,
-				Enabled:  cfg.Providers.TMDB.Enabled && key != "",
+				Enabled:  useLive && key != "",
 				CacheTTL: cfg.TMDBRetentionDuration(),
 				RPS:      cfg.Providers.TMDB.RequestsPerSecond,
 				Burst:    cfg.Providers.TMDB.Burst,
@@ -536,8 +660,12 @@ func runDiscover(ctx context.Context, g globalOpts, subArgs []string, stdout, st
 			})
 			var count int
 			mode := "live"
-			if cfg.Providers.TMDB.Enabled && key != "" {
-				count, err = tc.DiscoverVideosLive(ctx, st, items)
+			if useLive && key != "" {
+				count, err = tc.DiscoverVideosLiveWithOptions(ctx, st, items, provider.TMDBDiscoverOptions{
+					OfficialOnly:    *officialOnly,
+					SkipPromos:      *skipPromos,
+					IncludeEpisodes: *includeEpisodes,
+				})
 			} else {
 				mode = "fixture"
 				fix, fErr := catalogue.LoadFixtureMetadataResolver(*fixtureMeta)
@@ -833,6 +961,7 @@ Commands:
   init                 Initialize SQLite schema and starter config if missing
   doctor               Check local SQLite, shows file, redacted credentials, and ExtrasDB reachability
   catalogue import     Import curated shows YAML into local SQLite (respects initial_limit)
+  catalogue generate   Generate shows YAML from TMDB (--kind tv|movie|both, --strategy, --since)
   bootstrap            Populate work/season/episode metadata (TMDB live or offline fixture)
   discover             Discover video candidates (--provider fixture|jsonl|tmdb|youtube, --channel)
   match / classify     Run streaming deterministic matching, classification, and spoiler assessment

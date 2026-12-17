@@ -69,4 +69,13 @@ func TestImportShowsAndBootstrapOffline(t *testing.T) {
 	if !foundGeheimnisse {
 		t.Fatal("expected Dark S01E01 original German title Geheimnisse")
 	}
+
+	outYAML := filepath.Join(t.TempDir(), "nested", "shows.out.yaml")
+	if err := SaveShowsFile(outYAML, sf); err != nil {
+		t.Fatalf("SaveShowsFile failed: %v", err)
+	}
+	reloaded, err := LoadShowsFile(outYAML)
+	if err != nil || len(reloaded.Shows) != 10 {
+		t.Fatalf("reload SaveShowsFile failed: %+v err=%v", reloaded, err)
+	}
 }

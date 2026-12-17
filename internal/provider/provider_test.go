@@ -255,4 +255,70 @@ func TestTMDBFixtureVideosAndMockHTTP(t *testing.T) {
 	if err != nil || meta.Title != "Severance" {
 		t.Fatalf("ResolveWorkMetadata failed: meta=%+v err=%v", meta, err)
 	}
+
+	// Verify DiscoverVideosLiveWithOptions OfficialOnly + SkipPromos + movie support.
+	mvSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/discover/movie":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"results": []map[string]any{
+					{"id": 693134, "title": "Dune: Part Two", "original_title": "Dune: Part Two", "original_language": "en", "release_date": "2024-02-27"},
+				},
+			})
+		case "/movie/693134":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":                693134,
+				"title":             "Dune: Part Two",
+				"original_title":    "Dune: Part Two",
+				"original_language": "en",
+				"release_date":      "2024-02-27",
+				"videos": map[string]any{
+					"results": []map[string]any{
+						{"key": "studioTr001", "name": "Official Trailer", "site": "YouTube", "type": "Trailer", "iso_639_1": "en", "official": true},
+						{"key": "studioUnof2", "name": "Unofficial Fan Featurette", "site": "YouTube", "type": "Featurette", "iso_639_1": "en", "official": false},
+						{"key": "studioBts03", "name": "Creating the Sandworms", "site": "YouTube", "type": "Behind the Scenes", "iso_639_1": "en", "official": true},
+						{"key": "studioClp04", "name": "Deleted Scene: Feyd", "site": "YouTube", "type": "Clip", "iso_639_1": "en", "official": true},
+						{"key": "studioClp05", "name": "Action Sneak Peek", "site": "YouTube", "type": "Clip", "iso_639_1": "en", "official": true},
+					},
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer mvSrv.Close()
+
+	mvTMDB := NewTMDBClient(struct {
+		BaseURL    string
+		APIKey     string
+		Enabled    bool
+		CacheTTL   time.Duration
+		RPS        float64
+		Burst      int
+		HTTPClient *http.Client
+		Store      *store.Store
+	}{BaseURL: mvSrv.URL, APIKey: "mock-key", Enabled: true, RPS: 50, Burst: 10, HTTPClient: mvSrv.Client(), Store: st})
+
+	defs, err := mvTMDB.GenerateCatalogue(ctx, catalogue.GenerateOptions{
+		Strategy:       catalogue.StrategyPopularity,
+		Kind:           domain.MediaKindMovie,
+		Limit:          5,
+		MinReleaseYear: 2022,
+	})
+	if err != nil || len(defs) != 1 || defs[0].TMDBID != "693134" {
+		t.Fatalf("GenerateCatalogue movie failed: defs=%+v err=%v", defs, err)
+	}
+	mvItem := domain.CatalogueItem{
+		Provider: "tmdb", Kind: domain.MediaKindMovie, ExternalID: "693134", Title: "Dune: Part Two", DisplayName: "Dune: Part Two", Enabled: true,
+	}
+	if err := st.UpsertCatalogueItem(ctx, &mvItem); err != nil {
+		t.Fatal(err)
+	}
+	mvCount, err := mvTMDB.DiscoverVideosLiveWithOptions(ctx, st, []domain.CatalogueItem{mvItem}, TMDBDiscoverOptions{
+		OfficialOnly: true,
+		SkipPromos:   true,
+	})
+	if err != nil || mvCount != 2 {
+		t.Fatalf("expected exactly 2 official non-promo movie extras (BTS + Deleted Scene), got %d err=%v", mvCount, err)
+	}
 }

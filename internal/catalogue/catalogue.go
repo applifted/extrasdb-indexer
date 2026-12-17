@@ -78,6 +78,7 @@ type VideoMeta struct {
 	Site        string `json:"site"`
 	Type        string `json:"type"`
 	Language    string `json:"language"`
+	Official    bool   `json:"official,omitempty"`
 	Scope       string `json:"scope"`
 	Season      *int   `json:"season,omitempty"`
 	Episode     *int   `json:"episode,omitempty"`
@@ -102,11 +103,12 @@ const (
 
 // GenerateOptions configures non-automatic catalogue generation.
 type GenerateOptions struct {
-	Strategy    GenerationStrategy
-	Kind        domain.MediaKind
-	Limit       int
-	MinVotes    int
-	ExplicitIDs []string
+	Strategy       GenerationStrategy
+	Kind           domain.MediaKind
+	Limit          int
+	MinVotes       int
+	MinReleaseYear int
+	ExplicitIDs    []string
 }
 
 // CatalogueGenerator is implemented by resolvers that support generating candidate work lists.
@@ -133,6 +135,26 @@ func LoadShowsFile(path string) (*ShowsFile, error) {
 		return nil, errors.New("shows file contains no entries")
 	}
 	return &sf, nil
+}
+
+// SaveShowsFile writes a ShowsFile cleanly as YAML with parent directories created.
+func SaveShowsFile(path string, sf *ShowsFile) error {
+	if sf == nil || len(sf.Shows) == 0 {
+		return errors.New("shows file contains no entries")
+	}
+	if sf.SchemaVersion == 0 {
+		sf.SchemaVersion = 1
+	}
+	if dir := filepath.Dir(path); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			return fmt.Errorf("create dir for shows file %q: %w", path, err)
+		}
+	}
+	raw, err := yaml.Marshal(sf)
+	if err != nil {
+		return fmt.Errorf("marshal shows yaml: %w", err)
+	}
+	return os.WriteFile(path, raw, 0o640)
 }
 
 // ImportShows imports configured works up to maxLimit (never expanding past explicit limit).

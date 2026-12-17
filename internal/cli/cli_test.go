@@ -139,4 +139,57 @@ func TestCLIEndToEndOfflineWorkflow(t *testing.T) {
 	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "disabled") {
 		t.Fatalf("expected live YouTube disabled error, got %v", err)
 	}
+
+	// 11. catalogue generate + live TMDB discover with official-only / skip-promos flags
+	tmdbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/discover/movie":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"results": []map[string]any{
+					{"id": 693134, "title": "Dune: Part Two", "release_date": "2024-02-27"},
+				},
+			})
+		case "/movie/693134":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":           693134,
+				"title":        "Dune: Part Two",
+				"release_date": "2024-02-27",
+				"videos": map[string]any{
+					"results": []map[string]any{
+						{"key": "stuBts00001", "name": "Creating the Sandworms", "site": "YouTube", "type": "Behind the Scenes", "iso_639_1": "en", "official": true},
+						{"key": "stuTrl00002", "name": "Official Trailer", "site": "YouTube", "type": "Trailer", "iso_639_1": "en", "official": true},
+					},
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer tmdbSrv.Close()
+
+	tmdbCfgPath := filepath.Join(dir, "tmdb_config.yaml")
+	tmdbDBPath := filepath.Join(dir, "tmdb_idx.db")
+	genYAMLOut := filepath.Join(dir, "studio_shows.yaml")
+	tmdbCfg := "database:\n  path: " + tmdbDBPath + "\n" +
+		"extrasdb:\n  base_url: " + srv.URL + "\n" +
+		"providers:\n  tmdb:\n    base_url: " + tmdbSrv.URL + "\n"
+	if err := os.WriteFile(tmdbCfgPath, []byte(tmdbCfg), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMDB_API_KEY", "mock-tmdb-key")
+
+	var out bytes.Buffer
+	if err := Run(context.Background(), []string{"--config", tmdbCfgPath, "catalogue", "generate", "--kind", "movie", "--strategy", "popularity", "--limit", "5", "--out", genYAMLOut}, &out, &dummyErr); err != nil {
+		t.Fatalf("catalogue generate failed: %v", err)
+	}
+	if err := Run(context.Background(), []string{"--config", tmdbCfgPath, "catalogue", "import", genYAMLOut}, &out, &dummyErr); err != nil {
+		t.Fatalf("catalogue import generated failed: %v", err)
+	}
+	out.Reset()
+	if err := Run(context.Background(), []string{"--config", tmdbCfgPath, "discover", "--provider", "tmdb", "--live", "--official-only", "--skip-promos"}, &out, &dummyErr); err != nil {
+		t.Fatalf("discover --live failed: %v", err)
+	}
+	if !strings.Contains(out.String(), "discover (tmdb live): imported=1") {
+		t.Fatalf("expected 1 filtered studio video imported, got: %s", out.String())
+	}
 }

@@ -276,8 +276,20 @@ func (c *TMDBClient) ResolveWorkMetadata(ctx context.Context, item domain.Catalo
 	return meta, nil
 }
 
+// TMDBDiscoverOptions filters which TMDB video associations are ingested.
+type TMDBDiscoverOptions struct {
+	OfficialOnly    bool
+	SkipPromos      bool
+	IncludeEpisodes bool
+}
+
 // DiscoverVideosLive fetches series, season, episode, or movie videos from live TMDB API and saves them cleanly.
 func (c *TMDBClient) DiscoverVideosLive(ctx context.Context, st *store.Store, items []domain.CatalogueItem) (int, error) {
+	return c.DiscoverVideosLiveWithOptions(ctx, st, items, TMDBDiscoverOptions{IncludeEpisodes: true})
+}
+
+// DiscoverVideosLiveWithOptions fetches TMDB videos with filtering (e.g. official studio clips, skipping trailers/teasers).
+func (c *TMDBClient) DiscoverVideosLiveWithOptions(ctx context.Context, st *store.Store, items []domain.CatalogueItem, opts TMDBDiscoverOptions) (int, error) {
 	if !c.isLiveReady() {
 		return 0, ErrTMDBDisabled
 	}
@@ -291,13 +303,13 @@ func (c *TMDBClient) DiscoverVideosLive(ctx context.Context, st *store.Store, it
 		if err != nil {
 			return inserted, err
 		}
-		n, err := c.ingestVideoList(ctx, st, item, meta.Videos)
+		n, err := c.ingestVideoList(ctx, st, item, meta.Videos, opts)
 		inserted += n
 		if err != nil {
 			return inserted, err
 		}
 
-		if item.Kind == domain.MediaKindTV {
+		if opts.IncludeEpisodes && item.Kind == domain.MediaKindTV {
 			eps, err := st.ListEpisodesForWork(ctx, item.ID)
 			if err != nil {
 				return inserted, err
@@ -311,7 +323,7 @@ func (c *TMDBClient) DiscoverVideosLive(ctx context.Context, st *store.Store, it
 					return inserted, err
 				}
 				sNum, eNum := ep.SeasonNumber, ep.EpisodeNumber
-				n, err := c.ingestVideoList(ctx, st, item, convertTMDBVideos(&ev, "episode", &sNum, &eNum))
+				n, err := c.ingestVideoList(ctx, st, item, convertTMDBVideos(&ev, "episode", &sNum, &eNum), opts)
 				inserted += n
 				if err != nil {
 					return inserted, err
@@ -333,7 +345,7 @@ func (c *TMDBClient) DiscoverVideosFromFixture(ctx context.Context, st *store.St
 		if err != nil || meta == nil {
 			continue
 		}
-		n, err := c.ingestVideoList(ctx, st, item, meta.Videos)
+		n, err := c.ingestVideoList(ctx, st, item, meta.Videos, TMDBDiscoverOptions{IncludeEpisodes: true})
 		inserted += n
 		if err != nil {
 			return inserted, err
@@ -342,7 +354,7 @@ func (c *TMDBClient) DiscoverVideosFromFixture(ctx context.Context, st *store.St
 	return inserted, nil
 }
 
-func (c *TMDBClient) ingestVideoList(ctx context.Context, st *store.Store, item domain.CatalogueItem, videos []catalogue.VideoMeta) (int, error) {
+func (c *TMDBClient) ingestVideoList(ctx context.Context, st *store.Store, item domain.CatalogueItem, videos []catalogue.VideoMeta, opts TMDBDiscoverOptions) (int, error) {
 	now := time.Now().UTC()
 	nowISO := now.Format(time.RFC3339Nano)
 	expISO := now.Add(c.cacheTTL).Format(time.RFC3339Nano)
@@ -363,6 +375,12 @@ func (c *TMDBClient) ingestVideoList(ctx context.Context, st *store.Store, item 
 		if !strings.EqualFold(v.Site, "YouTube") {
 			continue
 		}
+		if opts.OfficialOnly && !v.Official {
+			continue
+		}
+		if opts.SkipPromos && isPromoTMDBType(v.Type, v.Name) {
+			continue
+		}
 		rawURL := "https://www.youtube.com/watch?v=" + strings.TrimSpace(v.Key)
 		canon, err := CanonicalizeYouTubeURL(rawURL)
 		if err != nil {
@@ -371,6 +389,8 @@ func (c *TMDBClient) ingestVideoList(ctx context.Context, st *store.Store, item 
 		title := strings.TrimSpace(v.Name)
 		if title == "" {
 			title = fmt.Sprintf("%s %s", item.Title, v.Type)
+		} else if item.Title != "" && !strings.Contains(strings.ToLower(title), strings.ToLower(item.Title)) {
+			title = fmt.Sprintf("%s — %s", item.Title, title)
 		}
 		if v.Scope == "episode" && v.Season != nil && v.Episode != nil && !strings.Contains(strings.ToLower(title), "episode") && !strings.Contains(strings.ToLower(title), fmt.Sprintf("s%02de%02d", *v.Season, *v.Episode)) {
 			title = fmt.Sprintf("%s S%02dE%02d %s (%s)", item.Title, *v.Season, *v.Episode, title, v.Type)
@@ -384,6 +404,12 @@ func (c *TMDBClient) ingestVideoList(ctx context.Context, st *store.Store, item 
 		if lang == "" {
 			lang = "en"
 		}
+		permBasis := "tmdb video link association metadata"
+		var chTitle string
+		if v.Official {
+			permBasis = "tmdb official studio video reference"
+			chTitle = "Official Studio"
+		}
 		seedID := item.ID
 		res := domain.DiscoveredResource{
 			Provider:            canon.Provider,
@@ -392,8 +418,10 @@ func (c *TMDBClient) ingestVideoList(ctx context.Context, st *store.Store, item 
 			SourceID:            &src.ID,
 			SourceKind:          "api",
 			SourceRef:           fmt.Sprintf("tmdb:%s:%s:video:%s", item.Kind, item.ExternalID, v.Key),
-			PermissionBasis:     "tmdb video link association metadata",
+			PermissionBasis:     permBasis,
 			SeedCatalogueItemID: &seedID,
+			ChannelTitle:        chTitle,
+			ChannelVerified:     v.Official,
 			Title:               title,
 			DescriptionExcerpt:  fmt.Sprintf("TMDB %s %s video", v.Scope, v.Type),
 			Language:            lang,
@@ -454,7 +482,18 @@ func (c *TMDBClient) GenerateCatalogue(ctx context.Context, opts catalogue.Gener
 	var path string
 	switch opts.Strategy {
 	case catalogue.StrategyPopularity:
-		path = fmt.Sprintf("/discover/%s?sort_by=popularity.desc&page=1", kind)
+		minVotes := opts.MinVotes
+		if minVotes <= 0 {
+			minVotes = 200
+		}
+		path = fmt.Sprintf("/discover/%s?sort_by=popularity.desc&vote_count.gte=%d&page=1", kind, minVotes)
+		if opts.MinReleaseYear > 0 {
+			if kind == domain.MediaKindMovie {
+				path += fmt.Sprintf("&primary_release_date.gte=%d-01-01", opts.MinReleaseYear)
+			} else {
+				path += fmt.Sprintf("&first_air_date.gte=%d-01-01", opts.MinReleaseYear)
+			}
+		}
 	case catalogue.StrategyTopRated:
 		minVotes := opts.MinVotes
 		if minVotes <= 0 {
@@ -527,6 +566,7 @@ func convertTMDBVideos(v *tmdbVideosResp, scope string, season, episode *int) []
 			Site:        r.Site,
 			Type:        r.Type,
 			Language:    r.ISO639_1,
+			Official:    r.Official,
 			Scope:       scope,
 			Season:      season,
 			Episode:     episode,
@@ -534,6 +574,23 @@ func convertTMDBVideos(v *tmdbVideosResp, scope string, season, episode *int) []
 		})
 	}
 	return out
+}
+
+func isPromoTMDBType(t, name string) bool {
+	switch strings.ToLower(strings.TrimSpace(t)) {
+	case "trailer", "teaser", "opening credits":
+		return true
+	case "clip":
+		low := strings.ToLower(name)
+		for _, keep := range []string{"deleted", "extended", "behind", "featurette", "blooper", "gag", "recap", "making", "inside", "interview"} {
+			if strings.Contains(low, keep) {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
 }
 
 func parseYearPrefix(dateStr string) *int {

@@ -1,99 +1,78 @@
 # extrasdb-indexer
 
-`extrasdb-indexer` is a standalone, single-binary pure-Go application (`CGO_ENABLED=0`) that discovers supplementary videos (recaps, breakdowns, ending explanations, bloopers, behind-the-scenes clips, interviews, and trailers), deterministically matches and classifies them against a curated show catalogue, and synchronizes candidate associations to [ExtrasDB](../extras-db) exclusively over its authenticated HTTP API.
+A single-binary, pure-Go CLI (`CGO_ENABLED=0`) that finds supplementary videos for movies and TV shows—recaps, breakdowns, ending explanations, bloopers, featurettes, and behind-the-scenes clips—matches and classifies them locally, and submits reviewed-by-human candidates to [ExtrasDB](https://github.com/applifted/extras-db) over HTTP.
 
-> [!NOTE]
-> Live TMDB and YouTube API discovery remain **disabled by default** until API credentials and compliance sign-off are configured. All offline development, tests, labelled evaluation, and local ExtrasDB integration run end-to-end without credentials or network access.
+## Why It Works This Way
 
-## Key Properties
+- **Zero external infrastructure**: Single static Go binary backed by pure-Go SQLite (`modernc.org/sqlite`)—runs comfortably under **18 MiB idle RSS** on a Mac mini, Raspberry Pi 4, or container.
+- **Deterministic before AI**: 10-stage text normalization, token/3-gram indexing, multi-format episode parsing, air-date checks, and conservative spoiler boundaries (`100%` high-confidence media precision on the 125-case eval set) without needing an LLM.
+- **HTTP-only, dry-run first**: Never touches ExtrasDB's database directly. Remote submissions default to `dry-run` validate, repeat runs are idempotent, and human review decisions (`approved`, `rejected`, `withdrawn`) lock locally on `sync`.
+- **Policy-safe by default**: Live YouTube polling/search stays off unless explicitly enabled, YouTube non-authorized metadata caps at 30 days (`prune-expired`), and exports exclude raw provider payloads.
 
-- **Single binary & pure-Go SQLite**: Zero CGo (`modernc.org/sqlite` + `gopkg.in/yaml.v3` only); builds statically for macOS Apple Silicon, Linux AMD64, and Linux ARM64 (Raspberry Pi 4).
-- **Strict HTTP-only integration**: Never connects directly to ExtrasDB D1. Uses least-privilege `producer` bearer tokens (`works:write`, `candidates:write`, `candidates:read`) and can never auto-publish or approve candidates.
-- **Deterministic matching before AI**: 10-stage normalization, token/3-gram indexing, multi-format episode parsing, air-date checks, creator rules, and negative/remake/reaction filters with explainable matching signals and conservative spoiler boundaries (`NoopClassifier` by default, optional `AIClassifier` hook).
-- **Dry-run default & human-lock safety**: Remote submissions default to `dry-run` (`POST /internal/v1/candidates/validate`), repeat live submissions are idempotent (`Idempotency-Key`), and synced human decisions (`approved`, `rejected`, `withdrawn`, disabled resources) lock locally (`human_override_locked = 1`).
-- **Provider retention boundaries**: Tracks per-source permission basis, supports offline fixtures/JSONL/WebSub feeds, caps YouTube Non-Authorized metadata TTL at 30 days (`prune-expired`), and excludes restricted raw API fields from CSV/Markdown reports.
-
-## Quick Start (Local Development + Local ExtrasDB)
-
-### 1. Start Local ExtrasDB
-
-In the sibling `extras-db` repository:
+## 3-Step Quickstart
 
 ```bash
-cd ../extras-db
-npm run setup        # creates .dev.vars + runs D1 local migrations (v2)
-npm run dev          # serves local ExtrasDB Worker at http://127.0.0.1:8787
-```
-
-Read the local producer token from `.dev.vars` (default local dev token is `dev-producer-token-001`) and export it:
-
-```bash
-export EXTRASDB_PRODUCER_TOKEN="dev-producer-token-001"
-```
-
-### 2. Build & Run the Offline-to-Local Pilot Pipeline
-
-```bash
-cd ../extrasdb-indexer
+# 1. Build the static binary
 make build
-cp example.config.yaml config.yaml   # optional; defaults work locally too
 
+# 2. Import curated shows, bootstrap offline metadata, and discover pilot leads
 ./bin/extrasdb-indexer init
-./bin/extrasdb-indexer doctor
 ./bin/extrasdb-indexer catalogue import shows.example.yaml
 ./bin/extrasdb-indexer bootstrap --limit 10
 ./bin/extrasdb-indexer discover --provider fixture
 ./bin/extrasdb-indexer discover --provider tmdb
+
+# 3. Match, inspect dry-run validation, or export review reports
 ./bin/extrasdb-indexer match
 ./bin/extrasdb-indexer review --bucket all
-./bin/extrasdb-indexer submit --dry-run
-./bin/extrasdb-indexer submit --execute --register-works
-./bin/extrasdb-indexer sync
 ./bin/extrasdb-indexer report --out-dir ./reports
 ```
 
-Open `./reports/pilot-report.md`, `./reports/pilot-report.json`, and `./reports/review-candidates.csv` to inspect per-show coverage and manual-review candidates (excluding restricted raw provider metadata).
-
-## CLI Commands
-
-| Command | Purpose |
-| --- | --- |
-| `init` | Initialize SQLite WAL database (`PRAGMA cache_size=-4000`) & starter config |
-| `doctor` | Check SQLite, shows file, redacted credentials, and ExtrasDB `/healthz` |
-| `catalogue import <file>` | Import curated shows YAML respecting `catalogue.initial_limit` |
-| `bootstrap [--limit N]` | Resolve season/episode catalogue via live TMDB or offline fixture |
-| `discover` | Ingest leads (`--provider fixture\|jsonl\|tmdb\|youtube`, `--channel`) |
-| `match` / `classify` | Stream un-locked resources through matcher, classifier, and spoiler engine |
-| `review` | Print candidates filtered by bucket (`high_confidence\|manual_review\|unresolved\|all`) |
-| `submit` | Dry-run validate (default) or live submit (`--execute`, `--confirm-remote` if non-local) |
-| `sync` | Poll ExtrasDB `GET /internal/v1/candidates` and lock human review states |
-| `status` | Print local table counts and job/failure telemetry |
-| `report` | Generate terminal summary, Markdown, JSON, and policy-safe review CSV |
-| `retry-failed` | Retry unquarantined transient failures honoring `Retry-After` |
-| `serve` | Run periodic maintenance ticker, `/healthz`, and `/webhooks/youtube` WebSub |
-| `eval` | Measure precision, recall, category, and spoiler accuracy on labelled data |
-| `prune-expired` | Redact expired third-party metadata per provider retention TTLs |
-| `bench` | Run synthetic large-scale throughput and memory benchmark |
-| `version` | Print binary version |
-
-All commands accept global `--config <path>`, `--json`, and `--log-level <debug|info|warn|error>`.
-
-## Docker & Raspberry Pi / Mac mini Deployment
+To fetch live TMDB catalogues and official studio videos instead of local fixtures, set `TMDB_API_KEY`:
 
 ```bash
-# Multi-arch static builds
-make cross-build
-# Produces dist/extrasdb-indexer-{darwin-arm64,linux-amd64,linux-arm64}
-
-# Or container run
-docker compose up --build
+export TMDB_API_KEY="your-tmdb-key-or-read-token"
+./bin/extrasdb-indexer catalogue generate --kind both --strategy trending --limit 15 --out shows.studio.yaml
+./bin/extrasdb-indexer catalogue import shows.studio.yaml --limit 30
+./bin/extrasdb-indexer bootstrap --live --limit 30
+./bin/extrasdb-indexer discover --provider tmdb --live --official-only --skip-promos
+./bin/extrasdb-indexer match
 ```
 
-## Documentation
+To submit to an ExtrasDB Worker (local `http://127.0.0.1:8787` or `https://extras-db-staging.sajadxabedi.workers.dev`):
 
-- [ARCHITECTURE.md](./ARCHITECTURE.md) — package boundaries, SQLite schema, streaming pipeline, memory discipline
-- [CONFIGURATION.md](./CONFIGURATION.md) — YAML schema, environment variable overrides, thresholds, rate limits
-- [INTEGRATION.md](./INTEGRATION.md) — ExtrasDB v2 HTTP contract, scopes, idempotency, dry-run validation, sync locks
-- [PROVIDER-POLICIES.md](./PROVIDER-POLICIES.md) — TMDB & YouTube terms, quota buckets, 30-day retention & export rules
-- [EVALUATION.md](./EVALUATION.md) — measured 125-case labelled evaluation, 10-show local pilot run, 100k scale & RSS results
-- [PROGRESS.md](./PROGRESS.md) — milestone history, verification ledger, and readiness assessment
+```bash
+export EXTRASDB_PRODUCER_TOKEN="your-producer-token"
+export EXTRASDB_URL="https://extras-db-staging.sajadxabedi.workers.dev"
+
+./bin/extrasdb-indexer submit --dry-run
+./bin/extrasdb-indexer submit --execute --confirm-remote --register-works
+./bin/extrasdb-indexer sync
+```
+
+## Main CLI Commands
+
+| Command | What it does |
+| --- | --- |
+| `init`, `doctor`, `status` | Initialize SQLite, check health & redacted credentials, print table counts |
+| `catalogue import \| generate` | Load curated YAML shows or generate trending/popular lists from TMDB |
+| `bootstrap` | Fetch series/season/episode metadata from offline fixture or `--live` TMDB |
+| `discover` | Pull leads from `fixture`, `jsonl`, `tmdb` (`--official-only`), or `youtube` |
+| `match` / `classify` | Run streaming matcher, 15-subcategory classifier, and spoiler assessment |
+| `review`, `report` | Inspect buckets in terminal and export policy-safe MD, JSON, and CSV files |
+| `submit`, `sync`, `retry-failed` | Dry-run validate or idempotently submit candidates and lock human review state |
+| `serve`, `prune-expired` | Run scheduled sweep + `/healthz` + `/webhooks/youtube` and enforce retention TTL |
+| `eval`, `bench`, `version` | Measure 125-case labelled accuracy, 100k-scale throughput, and binary version |
+
+All commands accept `--config <path>`, `--json`, and `--log-level <debug|info|warn|error>`.
+
+## Repository Map & Docs
+
+- [AGENTS.md](./AGENTS.md) & [CLAUDE.md](./CLAUDE.md) — guide for AI coding agents
+- [llms.txt](./llms.txt) — machine-readable project index
+- [docs/architecture.md](./docs/architecture.md) — Go package layout, SQLite schema, memory model
+- [docs/configuration.md](./docs/configuration.md) — YAML settings, env vars, rate limits, thresholds
+- [docs/integration.md](./docs/integration.md) — ExtrasDB v2 HTTP contract, scopes, idempotency
+- [docs/provider-policies.md](./docs/provider-policies.md) — TMDB & YouTube terms, 30-day TTL, WebSub notes
+- [docs/evaluation.md](./docs/evaluation.md) — precision, recall, 10-show pilot, 100k scale & RSS results
+- [PROGRESS.md](./PROGRESS.md) — milestone status and verification ledger

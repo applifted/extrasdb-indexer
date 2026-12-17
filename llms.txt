@@ -1,0 +1,28 @@
+# extrasdb-indexer
+
+> Standalone pure-Go CLI (`CGO_ENABLED=0`) with local SQLite (`modernc.org/sqlite`) that discovers supplementary TV & movie videos (recaps, breakdowns, ending explanations, bloopers, featurettes, behind-the-scenes), deterministically matches and classifies them, and idempotently submits candidate links to ExtrasDB over HTTP.
+
+## Key Entry Points
+
+- [README](README.md): Quickstart, CLI summary, and repo map.
+- [Agent Guide](AGENTS.md): Invariants, package map, and verification commands.
+- [CLI Router](internal/cli/cli.go): Subcommands (`init`, `doctor`, `catalogue import|generate`, `bootstrap`, `discover`, `match`, `classify`, `review`, `submit`, `sync`, `status`, `report`, `retry-failed`, `serve`, `eval`, `prune-expired`, `bench`, `version`).
+- [Example Config](example.config.yaml) & [Initial Shows](shows.example.yaml): Default YAML schemas.
+
+## Core Modules
+
+- [Domain Types](internal/domain/types.go): Targets (`movie`, `series`, `season`, `episode`), 15 subcategories, spoiler boundaries, confidence signals.
+- [SQLite Store](internal/store/store.go): 12-table WAL store with cursor streaming, human override locks, and metadata expiration pruning.
+- [Matching Engine](internal/match/matcher.go): 10-stage deterministic title/alias/episode matcher with ambiguity & collision rejection.
+- [Classifier & Spoilers](internal/classify/classifier.go): 15-subcategory classifier, v1 category mapping, and conservative spoiler boundary logic.
+- [Providers](internal/provider/tmdb.go): Live/fixture TMDB metadata + studio video discovery & catalogue generation, quota-guarded YouTube/WebSub, JSONL feeds.
+- [ExtrasDB Client](internal/extrasdb/client.go): HTTPS-enforced HTTP producer client with deterministic `Idempotency-Key` generation.
+- [Pipeline](internal/pipeline/pipeline.go): Streaming orchestration, dry-run validation, `sync` locking, `retry-failed`, and `/webhooks/youtube` `serve` daemon.
+
+## Documentation
+
+- [Architecture](docs/architecture.md): Package dependencies, SQLite schema overview, and memory controls.
+- [Configuration](docs/configuration.md): YAML keys, env overrides, thresholds, and rate limits.
+- [Integration](docs/integration.md): ExtrasDB v2 HTTP contract, producer scopes, dry-run validation, and human-lock sync.
+- [Provider Policies](docs/provider-policies.md): TMDB & YouTube compliance rules and 30-day retention cap.
+- [Evaluation & Benchmarks](docs/evaluation.md): Labelled accuracy (`100%` high-conf media, `98.31%` explicit episode), 10-show pilot, 100k benchmark, and `17.28 MiB` idle RSS.
