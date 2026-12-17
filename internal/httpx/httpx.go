@@ -180,7 +180,7 @@ func DoWithRetry(
 		resp, err := client.Do(req)
 		if err != nil {
 			lastErr = err
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			if ctx.Err() != nil {
 				return nil, nil, err
 			}
 			if attempt == policy.MaxRetries {

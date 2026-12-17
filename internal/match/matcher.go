@@ -1164,6 +1164,16 @@ func detectVideoGameContent(normTitle string) (string, bool) {
 	return "", false
 }
 
+func (c *scoredCandidate) safeNorm() string {
+	if c != nil && c.matchedVariant != nil {
+		return c.matchedVariant.norm
+	}
+	if c != nil && c.work != nil {
+		return c.work.normTitle
+	}
+	return ""
+}
+
 func resolveMultiCandidateCollisions(rawTitle, normTitle string, coord parsedCoord, candidates []scoredCandidate) (Result, bool) {
 	// Identify strong candidates (baseScore >= 0.84).
 	var strong []int
@@ -1184,8 +1194,8 @@ func resolveMultiCandidateCollisions(rawTitle, normTitle string, coord parsedCoo
 	}
 
 	// Check symmetric comparison / conjunction ("Show A vs Show B", "Show A and Show B", "Show A / Show B").
-	nameA := a.matchedVariant.norm
-	nameB := b.matchedVariant.norm
+	nameA := a.safeNorm()
+	nameB := b.safeNorm()
 	if hasSymmetricJoin(rawTitle, normTitle, nameA, nameB) {
 		reason := fmt.Sprintf("cross-franchise or multi-show collision between %q and %q", a.work.data.Item.Title, b.work.data.Item.Title)
 		sigs := append([]domain.MatchSignal{}, a.signals...)
@@ -1201,8 +1211,10 @@ func resolveMultiCandidateCollisions(rawTitle, normTitle string, coord parsedCoo
 	// Apply primary-show dominance indicators (primary segment, coordinate anchor, episode title, reference framing).
 	firstSegNorm := primaryTitleSegment(rawTitle)
 	applyPrimaryIndicators := func(c *scoredCandidate, other *scoredCandidate) {
-		inFirstSeg := ContainsPhrase(firstSegNorm, c.matchedVariant.norm)
-		otherInFirstSeg := ContainsPhrase(firstSegNorm, other.matchedVariant.norm)
+		cNorm := c.safeNorm()
+		otherNorm := other.safeNorm()
+		inFirstSeg := ContainsPhrase(firstSegNorm, cNorm)
+		otherInFirstSeg := ContainsPhrase(firstSegNorm, otherNorm)
 		if inFirstSeg && !otherInFirstSeg {
 			c.score += 0.06
 			c.signals = append(c.signals, domain.MatchSignal{
@@ -1223,7 +1235,7 @@ func resolveMultiCandidateCollisions(rawTitle, normTitle string, coord parsedCoo
 		}
 
 		// Check if c is framed as secondary reference ("... Breaking Bad Connections/Easter Eggs/References").
-		if isSecondaryReferenceFraming(normTitle, c.matchedVariant.norm) {
+		if isSecondaryReferenceFraming(normTitle, cNorm) {
 			c.score -= 0.12
 			c.signals = append(c.signals, domain.MatchSignal{
 				Stage:  "disambiguation",

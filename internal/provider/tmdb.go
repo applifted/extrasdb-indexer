@@ -14,6 +14,7 @@ import (
 	"github.com/applifted/extrasdb-indexer/internal/catalogue"
 	"github.com/applifted/extrasdb-indexer/internal/domain"
 	"github.com/applifted/extrasdb-indexer/internal/httpx"
+	"github.com/applifted/extrasdb-indexer/internal/logging"
 	"github.com/applifted/extrasdb-indexer/internal/store"
 )
 
@@ -79,7 +80,7 @@ func (c *TMDBClient) getJSON(ctx context.Context, pathAndQuery, bucket string, o
 
 	u, err := url.Parse(c.baseURL + pathAndQuery)
 	if err != nil {
-		return err
+		return errors.New(logging.RedactString(err.Error()))
 	}
 	q := u.Query()
 	// Use TMDB v3 api_key parameter only when bearer token isn't supplied; avoid logging full URL.
@@ -105,7 +106,7 @@ func (c *TMDBClient) getJSON(ctx context.Context, pathAndQuery, bucket string, o
 		_ = c.store.RecordAPIUsage(ctx, "tmdb", bucket, 1, 1)
 	}
 	if err != nil {
-		return err
+		return errors.New(logging.RedactString(err.Error()))
 	}
 	if resp.StatusCode >= 400 {
 		return fmt.Errorf("tmdb HTTP %d on %s", resp.StatusCode, u.Path)

@@ -14,7 +14,7 @@ This document records verified terms, quota mechanics, data retention rules, and
 
 ### Safeguards Implemented in `extrasdb-indexer`
 - **Disabled by default**: `providers.tmdb.enabled` defaults to `false`; `TMDB_API_KEY` is read strictly from environment variables and redacted in all logs.
-- **Bounded rate limiting & caching**: Configurable token-bucket rate limit (default conservative `4 req/s`, burst `8`), ETag / `If-None-Match` conditional requests, and `metadata_expires_at` (`catalogue.metadata_ttl_hours`, default `168h` / 7 days).
+- **Bounded rate limiting & caching**: Configurable token-bucket rate limit (default conservative `4 req/s`, burst `8`), response expiry markers (`metadata_expires_at` via `catalogue.metadata_ttl_hours`, default `168h` / 7 days) so cached metadata refreshes cleanly without bulk archival.
 - **Minimal metadata footprint & no bulk dumps**: Only the explicitly configured catalogue works (`initial_limit: 10`, `auto_expand: false`) are fetched and normalized locally (`works`, `seasons_episodes`, TMDB videos). Raw TMDB payloads are excluded from CSV/Markdown/JSON pilot reports.
 - **Never shipped to public ExtrasDB endpoints**: Public ExtrasDB `/v1/*` APIs and static pages store only curator-supplied `display_name`, `release_year`, and canonical outbound video URLs—not TMDB synopses, posters, ratings, or bulk episode dumps.
 

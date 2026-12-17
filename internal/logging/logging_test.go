@@ -2,6 +2,8 @@ package logging
 
 import (
 	"bytes"
+	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 )
@@ -30,5 +32,11 @@ func TestRedactAndLogger(t *testing.T) {
 	sanitized := SanitizeURL("https://user:pass@api.example.com/search?api_key=abc&q=severance")
 	if strings.Contains(sanitized, "pass") || strings.Contains(sanitized, "abc") {
 		t.Fatalf("SanitizeURL leaked secret: %s", sanitized)
+	}
+
+	buf.Reset()
+	logger.Warn("upstream failed", slog.Any("transport", errors.New("Get \"https://www.googleapis.com/youtube/v3/videos?key=ytsecret123\": EOF")))
+	if strings.Contains(buf.String(), "ytsecret123") {
+		t.Fatalf("error attribute leaked API key: %s", buf.String())
 	}
 }

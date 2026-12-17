@@ -293,6 +293,11 @@ func (c *Config) Validate() error {
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return fmt.Errorf("invalid extrasdb.base_url: %q", c.ExtrasDB.BaseURL)
 	}
+	host := strings.ToLower(u.Hostname())
+	isLocal := host == "127.0.0.1" || host == "localhost" || host == "::1" || strings.HasSuffix(host, ".localhost")
+	if !isLocal && u.Scheme != "https" {
+		return fmt.Errorf("extrasdb.base_url must use https for non-local hosts: %q", c.ExtrasDB.BaseURL)
+	}
 	if c.ExtrasDB.CategoryPolicy != "v1_strict" && c.ExtrasDB.CategoryPolicy != "map_all_compatible" {
 		return fmt.Errorf("invalid extrasdb.category_policy: %q", c.ExtrasDB.CategoryPolicy)
 	}

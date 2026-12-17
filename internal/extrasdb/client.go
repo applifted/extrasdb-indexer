@@ -68,6 +68,11 @@ func NewClient(opts struct {
 	if u.User != nil {
 		return nil, errors.New("ExtrasDB base URL must not contain embedded credentials")
 	}
+	host := strings.ToLower(u.Hostname())
+	isLocal := host == "127.0.0.1" || host == "localhost" || host == "::1" || strings.HasSuffix(host, ".localhost")
+	if !isLocal && u.Scheme != "https" {
+		return nil, fmt.Errorf("ExtrasDB base URL must use https for non-local hosts: %q", opts.BaseURL)
+	}
 	timeout := opts.Timeout
 	if timeout <= 0 {
 		timeout = 15 * time.Second
@@ -423,30 +428,24 @@ func BuildCandidatePayload(cv store.CandidateView, signals []domain.MatchSignal,
 
 	var creatorPtr *string
 	if strings.TrimSpace(cv.ResourceCreator) != "" {
-		v := strings.TrimSpace(cv.ResourceCreator)
+		v := truncateRunes(strings.TrimSpace(cv.ResourceCreator), 160)
 		creatorPtr = &v
 	}
 
-	sourceKind := cv.SourceKind
-	if sourceKind == "" {
-		sourceKind = "feed"
-	}
-	sourceRef := cv.SourceRef
+	sourceKind := normalizeSourceKind(cv.SourceKind)
+	sourceRef := truncateRunes(strings.TrimSpace(cv.SourceRef), 200)
 	if sourceRef == "" {
 		sourceRef = fmt.Sprintf("indexer:%d", c.ResourceID)
 	}
-	perm := cv.PermissionBasis
+	perm := truncateRunes(strings.TrimSpace(cv.PermissionBasis), 300)
 	if perm == "" {
 		perm = "indexed outbound reference link"
 	}
 
 	var signalTexts []string
 	for _, s := range signals {
-		t := strings.TrimSpace(s.Text)
+		t := truncateRunes(strings.TrimSpace(s.Text), 155)
 		if t != "" {
-			if len(t) > 155 {
-				t = t[:155]
-			}
 			signalTexts = append(signalTexts, t)
 		}
 		if len(signalTexts) >= 25 {
@@ -454,14 +453,11 @@ func BuildCandidatePayload(cv store.CandidateView, signals []domain.MatchSignal,
 		}
 	}
 	conf := c.CompositeConfidence
-	evidenceSummary := fmt.Sprintf(
+	evidenceSummary := truncateRunes(fmt.Sprintf(
 		"%s deterministic match (media=%.2f, target=%.2f, category=%.2f, spoiler=%.2f): %s",
 		producerLabel, c.MediaConfidence, c.TargetConfidence, c.CategoryConfidence, c.SpoilerConfidence,
 		strings.Join(compactStrings(signalTexts, 4), "; "),
-	)
-	if len(evidenceSummary) > 950 {
-		evidenceSummary = evidenceSummary[:950]
-	}
+	), 950)
 
 	lang := normalizeBCP47(cv.ResourceLang)
 
@@ -513,4 +509,28 @@ func normalizeBCP47(raw string) string {
 		return parts[0]
 	}
 	return "en"
+}
+
+func normalizeSourceKind(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "curator", "manual":
+		return "curator"
+	case "api":
+		return "api"
+	case "fixture":
+		return "fixture"
+	default:
+		return "feed"
+	}
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 || len(s) <= maxRunes {
+		return s
+	}
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	return string(runes[:maxRunes])
 }

@@ -15,6 +15,7 @@ import (
 
 	"github.com/applifted/extrasdb-indexer/internal/domain"
 	"github.com/applifted/extrasdb-indexer/internal/httpx"
+	"github.com/applifted/extrasdb-indexer/internal/logging"
 	"github.com/applifted/extrasdb-indexer/internal/store"
 )
 
@@ -142,7 +143,7 @@ func (y *YouTubeClient) getJSON(ctx context.Context, pathAndQuery, bucket string
 
 	u, err := url.Parse(y.baseURL + pathAndQuery)
 	if err != nil {
-		return err
+		return errors.New(logging.RedactString(err.Error()))
 	}
 	q := u.Query()
 	q.Set("key", y.apiKey)
@@ -161,7 +162,7 @@ func (y *YouTubeClient) getJSON(ctx context.Context, pathAndQuery, bucket string
 		_ = y.store.RecordAPIUsage(ctx, "youtube", bucket, 1, quotaCost)
 	}
 	if err != nil {
-		return err
+		return errors.New(logging.RedactString(err.Error()))
 	}
 	if resp.StatusCode >= 400 {
 		return fmt.Errorf("youtube HTTP %d on %s", resp.StatusCode, u.Path)

@@ -207,6 +207,11 @@ func (s *Service) RunMatchAndClassify(ctx context.Context, reprocess bool) (Matc
 		batchSize = 250
 	}
 
+	var lockedResIDs map[int64]bool
+	if reprocess {
+		lockedResIDs, _ = s.Store.ListLockedResourceIDs(ctx)
+	}
+
 	const matchVer = 1
 	for {
 		if ctx.Err() != nil {
@@ -229,6 +234,10 @@ func (s *Service) RunMatchAndClassify(ctx context.Context, reprocess bool) (Matc
 			lastID = res.ID
 			stats.Processed++
 			if res.RawMetadataRedacted {
+				continue
+			}
+			if lockedResIDs[res.ID] {
+				stats.LockedSkipped++
 				continue
 			}
 

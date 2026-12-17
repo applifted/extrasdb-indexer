@@ -170,6 +170,8 @@ func (s *Service) RunSubmit(ctx context.Context, opts SubmitOptions) (SubmitStat
 					subState = "duplicate_remote"
 					remID = valRes.ExistingMapping.ID
 					stats.Duplicates++
+				} else if valRes.ResourceDisabled {
+					subState = "quarantined"
 				}
 				_ = s.Store.RecordSubmission(ctx, struct {
 					CandidateID     int64
@@ -342,6 +344,7 @@ func (s *Service) RunSync(ctx context.Context) (SyncStats, error) {
 		return stats, err
 	}
 
+	seenRemoteIDs := make(map[string]bool)
 	for _, item := range items {
 		if ctx.Err() != nil {
 			return stats, ctx.Err()
@@ -354,6 +357,7 @@ func (s *Service) RunSync(ctx context.Context) (SyncStats, error) {
 				return stats, err
 			}
 			for _, m := range resp.Items {
+				seenRemoteIDs[m.ID] = true
 				stats.RemoteMappings++
 				disabled := strings.EqualFold(m.Resource.Availability, "disabled")
 				rows, err := s.Store.ApplyRemoteSyncState(ctx, m.ID, m.ReviewState, m.Version, disabled)
@@ -374,7 +378,7 @@ func (s *Service) RunSync(ctx context.Context) (SyncStats, error) {
 		}
 	}
 
-	// Fallback check on individually submitted mappings whose remote ID exists locally cleanly.
+	// Fallback check only on local mappings missed in paginated active-work sweeps (avoids N+1 rate-limit hits).
 	var afterID int64
 	for {
 		views, err := s.Store.ListCandidatesAfterID(ctx, afterID, 250, []string{"submitted", "duplicate_remote"})
@@ -383,7 +387,7 @@ func (s *Service) RunSync(ctx context.Context) (SyncStats, error) {
 		}
 		for _, cv := range views {
 			afterID = cv.Candidate.ID
-			if cv.Candidate.RemoteMappingID == "" {
+			if cv.Candidate.RemoteMappingID == "" || seenRemoteIDs[cv.Candidate.RemoteMappingID] {
 				continue
 			}
 			detail, err := s.Client.GetCandidateStatus(ctx, cv.Candidate.RemoteMappingID)
@@ -422,7 +426,7 @@ func (s *Service) RunRetryFailed(ctx context.Context, confirmRemote bool) (Retry
 		return stats, fmt.Errorf("refusing retry-failed against remote %s without --confirm-remote", s.Cfg.ExtrasDB.BaseURL)
 	}
 
-	nowISO := time.Now().UTC().Format(time.RFC3339Nano)
+	nowISO := time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
 	ops, err := s.Store.ListRetryableFailures(ctx, nowISO, 100)
 	if err != nil {
 		return stats, err
@@ -434,6 +438,10 @@ func (s *Service) RunRetryFailed(ctx context.Context, confirmRemote bool) (Retry
 			return stats, ctx.Err()
 		}
 		if op.OpType != "submit" || op.ObjectType != "candidate" {
+			continue
+		}
+		if blocked, bErr := s.Store.IsCandidateSubmitBlocked(ctx, op.ObjectID); bErr == nil && blocked {
+			_ = s.Store.ClearFailure(ctx, op.OpType, op.ObjectType, op.ObjectID)
 			continue
 		}
 		stats.Attempted++
@@ -519,6 +527,9 @@ func (s *Service) RunRetryFailed(ctx context.Context, confirmRemote bool) (Retry
 			SubmissionState: subState,
 			RequestID:       subRes.RequestID,
 		})
+		if subRes.Mapping.ReviewState == "approved" || subRes.Mapping.ReviewState == "rejected" || subRes.Mapping.ReviewState == "withdrawn" {
+			_, _ = s.Store.ApplyRemoteSyncState(ctx, subRes.Mapping.ID, subRes.Mapping.ReviewState, subRes.Mapping.Version, false)
+		}
 		_ = s.Store.ClearFailure(ctx, op.OpType, op.ObjectType, op.ObjectID)
 		stats.Succeeded++
 	}

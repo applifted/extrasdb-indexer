@@ -1314,7 +1314,22 @@ func normalizeSpoilerText(text string) string {
 		"\u2013", "-",
 		"\u2014", "-",
 	)
-	return strings.Join(strings.Fields(strings.ToLower(replacer.Replace(text))), " ")
+	cleaned := strings.ToLower(replacer.Replace(text))
+	words := strings.Fields(cleaned)
+	wordNums := map[string]string{
+		"one": "1", "two": "2", "three": "3", "four": "4", "five": "5",
+		"six": "6", "seven": "7", "eight": "8", "nine": "9", "ten": "10",
+		"eleven": "11", "twelve": "12", "thirteen": "13", "fourteen": "14", "fifteen": "15",
+		"sixteen": "16", "seventeen": "17", "eighteen": "18", "nineteen": "19", "twenty": "20",
+	}
+	for i, w := range words {
+		stripped := strings.TrimRight(w, ".,:;!?)]")
+		suffix := w[len(stripped):]
+		if rep, ok := wordNums[stripped]; ok {
+			words[i] = rep + suffix
+		}
+	}
+	return strings.Join(words, " ")
 }
 
 func maskNegatedSpoilers(norm string) string {

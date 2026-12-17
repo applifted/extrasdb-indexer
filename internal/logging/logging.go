@@ -54,6 +54,11 @@ func New(level, format string, out io.Writer) *slog.Logger {
 			if a.Value.Kind() == slog.KindString {
 				return slog.String(a.Key, RedactString(a.Value.String()))
 			}
+			if a.Value.Kind() == slog.KindAny {
+				if errVal, ok := a.Value.Any().(error); ok && errVal != nil {
+					return slog.String(a.Key, RedactString(errVal.Error()))
+				}
+			}
 			return a
 		},
 	}

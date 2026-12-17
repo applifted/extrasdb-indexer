@@ -281,7 +281,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 
 	case "prune-expired":
 		return withService(ctx, g, true, stderr, func(_ *pipeline.Service, st *store.Store, _ config.Config) error {
-			redacted, epsCleared, err := st.PruneExpiredProviderMetadata(ctx, time.Now().UTC().Format(time.RFC3339Nano))
+			redacted, epsCleared, err := st.PruneExpiredProviderMetadata(ctx, time.Now().UTC().Format("2006-01-02T15:04:05.000Z"))
 			if err != nil {
 				return err
 			}
@@ -688,7 +688,10 @@ func runEval(ctx context.Context, g globalOpts, subArgs []string, stdout, stderr
 	if err := fs.Parse(subArgs); err != nil {
 		return err
 	}
-	cfg, _ := config.Load(g.ConfigPath, true, os.LookupEnv)
+	cfg, err := config.Load(g.ConfigPath, true, os.LookupEnv)
+	if err != nil {
+		return err
+	}
 	rep, err := eval.RunDataset(ctx, *shows, *meta, *dataset, cfg.Thresholds.HighConfidence, cfg.Thresholds.ManualReview)
 	if err != nil {
 		return err

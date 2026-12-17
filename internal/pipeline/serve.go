@@ -123,7 +123,7 @@ func (s *Service) RunServe(ctx context.Context, opts ServeOptions) error {
 
 func (s *Service) runServeSweep(ctx context.Context, dryRunOnly bool) {
 	// 1. Prune expired provider metadata (YouTube 30-day rule).
-	redacted, _, err := s.Store.PruneExpiredProviderMetadata(ctx, time.Now().UTC().Format(time.RFC3339Nano))
+	redacted, _, err := s.Store.PruneExpiredProviderMetadata(ctx, time.Now().UTC().Format("2006-01-02T15:04:05.000Z"))
 	if err == nil && redacted > 0 {
 		s.Logger.Info("pruned expired provider metadata", "redacted", redacted)
 	}
@@ -162,7 +162,24 @@ func (s *Service) runServeSweep(ctx context.Context, dryRunOnly bool) {
 				Burst:            s.Cfg.Providers.YouTube.Burst,
 				Store:            s.Store,
 			})
-			for _, creator := range provider.DefaultCreatorSeeds() {
+			creators := provider.DefaultCreatorSeeds()
+			if saved, sErr := s.Store.ListSources(ctx, "youtube"); sErr == nil && len(saved) > 0 {
+				var verified []provider.CreatorSource
+				for _, src := range saved {
+					if src.Enabled && src.ChannelID != "" {
+						verified = append(verified, provider.CreatorSource{
+							Key:             src.SourceKey,
+							DisplayName:     src.DisplayName,
+							ChannelID:       src.ChannelID,
+							ChannelVerified: src.ChannelVerified,
+						})
+					}
+				}
+				if len(verified) > 0 {
+					creators = verified
+				}
+			}
+			for _, creator := range creators {
 				if ctx.Err() != nil {
 					break
 				}

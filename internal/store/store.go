@@ -917,7 +917,25 @@ func (s *Store) SaveMatchedBatch(ctx context.Context, batch []MatchedBatchItem) 
 	}
 	defer insEvStmt.Close()
 
+	resLockedStmt, err := tx.PrepareContext(ctx,
+		`SELECT EXISTS(SELECT 1 FROM candidate_associations WHERE resource_id = ? AND human_override_locked = 1)`,
+	)
+	if err != nil {
+		_ = tx.Rollback()
+		return 0, err
+	}
+	defer resLockedStmt.Close()
+
 	for _, item := range batch {
+		var hasAnyLock int
+		if err := resLockedStmt.QueryRowContext(ctx, item.ResourceID).Scan(&hasAnyLock); err != nil {
+			_ = tx.Rollback()
+			return lockedSkipped, err
+		}
+		if hasAnyLock == 1 {
+			lockedSkipped++
+			continue
+		}
 		if _, err := resStmt.ExecContext(ctx, item.Status, item.MatchVersion, now, item.ResourceID); err != nil {
 			_ = tx.Rollback()
 			return lockedSkipped, err
@@ -1356,8 +1374,7 @@ func (s *Store) PruneExpiredProviderMetadata(ctx context.Context, nowISO string)
 
 	res2, err := s.db.ExecContext(ctx, `
 		UPDATE seasons_episodes
-		SET title = CASE WHEN title != '' THEN '[expired cache]' ELSE '' END,
-		    original_title = '',
+		SET metadata_expires_at = '',
 		    updated_at = ?
 		WHERE metadata_expires_at != ''
 		  AND metadata_expires_at <= ?`,
@@ -1511,7 +1528,41 @@ func scanCatalogueItem(row rowScanner) (domain.CatalogueItem, error) {
 }
 
 func nowUTC() string {
-	return time.Now().UTC().Format(time.RFC3339Nano)
+	return time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
+}
+
+// IsCandidateSubmitBlocked reports whether a candidate is locked or remotely disabled and must not be retried.
+func (s *Store) IsCandidateSubmitBlocked(ctx context.Context, candidateID int64) (bool, error) {
+	var locked, disabled int
+	err := s.db.QueryRowContext(ctx,
+		`SELECT human_override_locked, remote_resource_disabled FROM candidate_associations WHERE id = ?`,
+		candidateID,
+	).Scan(&locked, &disabled)
+	if errors.Is(err, sql.ErrNoRows) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return locked == 1 || disabled == 1, nil
+}
+
+// ListLockedResourceIDs returns the set of resource IDs that have at least one human-locked candidate.
+func (s *Store) ListLockedResourceIDs(ctx context.Context) (map[int64]bool, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT resource_id FROM candidate_associations WHERE human_override_locked = 1`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[int64]bool)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
 }
 
 func boolToInt(b bool) int {

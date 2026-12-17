@@ -59,3 +59,11 @@ func TestValidateRejectsExcessiveYouTubeRetention(t *testing.T) {
 		t.Fatal("expected Validate to reject TTL > 720h")
 	}
 }
+
+func TestValidateRejectsNonLocalHTTP(t *testing.T) {
+	cfg := Default()
+	cfg.ExtrasDB.BaseURL = "http://staging.extrasdb.example"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected Validate to reject non-local http:// ExtrasDB URL")
+	}
+}
