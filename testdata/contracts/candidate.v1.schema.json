@@ -1,0 +1,216 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://extrasdb.dev/contracts/candidate.v1.schema.json",
+  "title": "ExtrasDB Candidate Submission v1",
+  "description": "Schema for submitting a single candidate extra relationship to POST /internal/v1/candidates.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "source",
+    "resource",
+    "target",
+    "category",
+    "spoilers",
+    "evidence"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "reference"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["curator", "feed", "api", "fixture"]
+        },
+        "reference": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "\\S"
+        },
+        "permission_basis": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300,
+          "pattern": "\\S"
+        }
+      }
+    },
+    "resource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "url", "language"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "video"
+        },
+        "url": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https://",
+          "minLength": 8,
+          "maxLength": 2048
+        },
+        "language": {
+          "type": "string",
+          "pattern": "^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$"
+        },
+        "creator": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "maxLength": 160,
+          "pattern": "\\S"
+        }
+      }
+    },
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["provider", "kind", "id", "order"],
+      "properties": {
+        "provider": {
+          "type": "string",
+          "const": "tmdb"
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["tv", "movie"]
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]{0,11}$"
+        },
+        "season": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9999
+        },
+        "episode": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 99999
+        },
+        "order": {
+          "type": "string",
+          "const": "aired"
+        }
+      }
+    },
+    "category": {
+      "type": "string",
+      "enum": ["breakdown", "recap", "bloopers"]
+    },
+    "subcategory": {
+      "type": "string",
+      "enum": [
+        "recap",
+        "breakdown",
+        "ending_explained",
+        "bloopers",
+        "behind_the_scenes",
+        "deleted_scenes",
+        "interview",
+        "featurette",
+        "making_of",
+        "easter_eggs",
+        "theory",
+        "video_essay",
+        "trailer",
+        "teaser",
+        "other"
+      ]
+    },
+    "confidence": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "signals": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 25,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 160,
+        "pattern": "\\S"
+      }
+    },
+    "spoilers": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status"],
+          "properties": {
+            "status": {
+              "type": "string",
+              "const": "unknown"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status"],
+          "properties": {
+            "status": {
+              "type": "string",
+              "const": "through_movie"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status", "season"],
+          "properties": {
+            "status": {
+              "type": "string",
+              "const": "through_season"
+            },
+            "season": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9999
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status", "season", "episode"],
+          "properties": {
+            "status": {
+              "type": "string",
+              "const": "through_episode"
+            },
+            "season": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9999
+            },
+            "episode": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 99999
+            }
+          }
+        }
+      ]
+    },
+    "evidence": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1000,
+      "pattern": "\\S"
+    }
+  }
+}

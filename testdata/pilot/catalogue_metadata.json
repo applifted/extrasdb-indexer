@@ -1,0 +1,283 @@
+{
+  "works": [
+    {
+      "provider": "tmdb",
+      "kind": "tv",
+      "external_id": "95396",
+      "title": "Severance",
+      "original_title": "Severance",
+      "release_year": 2022,
+      "origin_country": "US",
+      "original_language": "en",
+      "external_ids": {"imdb_id": "tt11280740"},
+      "alternative_titles": ["Severance Apple TV"],
+      "seasons": [
+        {"season_number": 0, "episode_count": 1, "is_complete": true},
+        {"season_number": 1, "episode_count": 9, "is_complete": true},
+        {"season_number": 2, "episode_count": 10, "is_complete": true}
+      ],
+      "episodes": [
+        {"season_number": 0, "episode_number": 1, "title": "The Lexington Letter Special", "air_date": "2022-03-16"},
+        {"season_number": 1, "episode_number": 1, "title": "Good News About Hell", "air_date": "2022-02-18"},
+        {"season_number": 1, "episode_number": 4, "title": "The You You Are", "air_date": "2022-03-04"},
+        {"season_number": 1, "episode_number": 7, "title": "Defiant Jazz", "air_date": "2022-03-25"},
+        {"season_number": 1, "episode_number": 9, "title": "The We We Are", "air_date": "2022-04-08"},
+        {"season_number": 2, "episode_number": 1, "title": "Hello, Ms. Cobel", "air_date": "2025-01-17"},
+        {"season_number": 2, "episode_number": 2, "title": "Goodbye, Mrs. Selvig", "air_date": "2025-01-24"},
+        {"season_number": 2, "episode_number": 3, "title": "Who Is Alive?", "air_date": "2025-01-31"},
+        {"season_number": 2, "episode_number": 4, "title": "Woe's Hollow", "air_date": "2025-02-07"},
+        {"season_number": 2, "episode_number": 5, "title": "Trojan's Horse", "air_date": "2025-02-14"},
+        {"season_number": 2, "episode_number": 6, "title": "Attila", "air_date": "2025-02-21"},
+        {"season_number": 2, "episode_number": 7, "title": "Chikhai Bardo", "air_date": "2025-02-28"},
+        {"season_number": 2, "episode_number": 8, "title": "Sweet Vitriol", "air_date": "2025-03-07"},
+        {"season_number": 2, "episode_number": 9, "title": "The After Hours", "air_date": "2025-03-14"},
+        {"season_number": 2, "episode_number": 10, "title": "Cold Harbor", "air_date": "2025-03-21"}
+      ],
+      "videos": [
+        {"key": "xEQP4VVuyrY", "name": "Severance Season 1 Official Trailer", "site": "YouTube", "type": "Trailer", "language": "en", "scope": "series", "published_at": "2022-01-18T16:00:00Z"},
+        {"key": "d6uP8j0A9Qw", "name": "Severance Season 2 Inside Woe's Hollow Featurette", "site": "YouTube", "type": "Featurette", "language": "en", "scope": "episode", "season": 2, "episode": 4, "published_at": "2025-02-08T18:00:00Z"}
+      ]
+    },
+    {
+      "provider": "tmdb",
+      "kind": "tv",
+      "external_id": "1396",
+      "title": "Breaking Bad",
+      "original_title": "Breaking Bad",
+      "release_year": 2008,
+      "origin_country": "US",
+      "original_language": "en",
+      "external_ids": {"imdb_id": "tt0903747"},
+      "alternative_titles": ["BrBa"],
+      "seasons": [
+        {"season_number": 1, "episode_count": 7, "is_complete": true},
+        {"season_number": 2, "episode_count": 13, "is_complete": true},
+        {"season_number": 3, "episode_count": 13, "is_complete": true},
+        {"season_number": 4, "episode_count": 13, "is_complete": true},
+        {"season_number": 5, "episode_count": 16, "is_complete": true}
+      ],
+      "episodes": [
+        {"season_number": 1, "episode_number": 1, "title": "Pilot", "air_date": "2008-01-20"},
+        {"season_number": 1, "episode_number": 7, "title": "A No-Rough-Stuff-Type Deal", "air_date": "2008-03-09"},
+        {"season_number": 3, "episode_number": 10, "title": "Fly", "air_date": "2010-05-23"},
+        {"season_number": 4, "episode_number": 13, "title": "Face Off", "air_date": "2011-10-09"},
+        {"season_number": 5, "episode_number": 14, "title": "Ozymandias", "air_date": "2013-09-15"},
+        {"season_number": 5, "episode_number": 16, "title": "Felina", "air_date": "2013-09-29"}
+      ],
+      "videos": [
+        {"key": "HhesaQXLuRY", "name": "Breaking Bad Official Series Blooper Reel", "site": "YouTube", "type": "Bloopers", "language": "en", "scope": "series", "published_at": "2013-11-26T17:00:00Z"}
+      ]
+    },
+    {
+      "provider": "tmdb",
+      "kind": "tv",
+      "external_id": "60059",
+      "title": "Better Call Saul",
+      "original_title": "Better Call Saul",
+      "release_year": 2015,
+      "origin_country": "US",
+      "original_language": "en",
+      "external_ids": {"imdb_id": "tt3032476"},
+      "alternative_titles": ["BCS"],
+      "seasons": [
+        {"season_number": 1, "episode_count": 10, "is_complete": true},
+        {"season_number": 2, "episode_count": 10, "is_complete": true},
+        {"season_number": 3, "episode_count": 10, "is_complete": true},
+        {"season_number": 4, "episode_count": 10, "is_complete": true},
+        {"season_number": 5, "episode_count": 10, "is_complete": true},
+        {"season_number": 6, "episode_count": 13, "is_complete": true}
+      ],
+      "episodes": [
+        {"season_number": 1, "episode_number": 1, "title": "Uno", "air_date": "2015-02-08"},
+        {"season_number": 3, "episode_number": 5, "title": "Chicanery", "air_date": "2017-05-08"},
+        {"season_number": 5, "episode_number": 9, "title": "Bad Choice Road", "air_date": "2020-04-13"},
+        {"season_number": 6, "episode_number": 7, "title": "Plan and Execution", "air_date": "2022-05-23"},
+        {"season_number": 6, "episode_number": 13, "title": "Saul Gone", "air_date": "2022-08-15"}
+      ],
+      "videos": []
+    },
+    {
+      "provider": "tmdb",
+      "kind": "tv",
+      "external_id": "1399",
+      "title": "Game of Thrones",
+      "original_title": "Game of Thrones",
+      "release_year": 2011,
+      "origin_country": "US",
+      "original_language": "en",
+      "external_ids": {"imdb_id": "tt0944947"},
+      "alternative_titles": ["GoT", "A Game of Thrones"],
+      "seasons": [
+        {"season_number": 1, "episode_count": 10, "is_complete": true},
+        {"season_number": 2, "episode_count": 10, "is_complete": true},
+        {"season_number": 3, "episode_count": 10, "is_complete": true},
+        {"season_number": 4, "episode_count": 10, "is_complete": true},
+        {"season_number": 5, "episode_count": 10, "is_complete": true},
+        {"season_number": 6, "episode_count": 10, "is_complete": true},
+        {"season_number": 7, "episode_count": 7, "is_complete": true},
+        {"season_number": 8, "episode_count": 6, "is_complete": true}
+      ],
+      "episodes": [
+        {"season_number": 1, "episode_number": 9, "title": "Baelor", "air_date": "2011-06-12"},
+        {"season_number": 3, "episode_number": 9, "title": "The Rains of Castamere", "air_date": "2013-06-02"},
+        {"season_number": 6, "episode_number": 9, "title": "Battle of the Bastards", "air_date": "2016-06-19"},
+        {"season_number": 6, "episode_number": 10, "title": "The Winds of Winter", "air_date": "2016-06-26"},
+        {"season_number": 8, "episode_number": 6, "title": "The Iron Throne", "air_date": "2019-05-19"}
+      ],
+      "videos": [
+        {"key": "gcTkNV5Vg1E", "name": "Game of Thrones Season 1 Inside the Episode Recap", "site": "YouTube", "type": "Featurette", "language": "en", "scope": "season", "season": 1, "published_at": "2011-06-20T15:00:00Z"}
+      ]
+    },
+    {
+      "provider": "tmdb",
+      "kind": "tv",
+      "external_id": "94997",
+      "title": "House of the Dragon",
+      "original_title": "House of the Dragon",
+      "release_year": 2022,
+      "origin_country": "US",
+      "original_language": "en",
+      "external_ids": {"imdb_id": "tt11198330"},
+      "alternative_titles": ["HOTD"],
+      "seasons": [
+        {"season_number": 1, "episode_count": 10, "is_complete": true},
+        {"season_number": 2, "episode_count": 8, "is_complete": true}
+      ],
+      "episodes": [
+        {"season_number": 1, "episode_number": 1, "title": "The Heirs of the Dragon", "air_date": "2022-08-21"},
+        {"season_number": 1, "episode_number": 8, "title": "The Lord of the Tides", "air_date": "2022-10-09"},
+        {"season_number": 1, "episode_number": 10, "title": "The Black Queen", "air_date": "2022-10-23"},
+        {"season_number": 2, "episode_number": 1, "title": "A Son for a Son", "air_date": "2024-06-16"},
+        {"season_number": 2, "episode_number": 4, "title": "The Red Dragon and the Gold", "air_date": "2024-07-07"},
+        {"season_number": 2, "episode_number": 7, "title": "The Red Sowing", "air_date": "2024-07-28"},
+        {"season_number": 2, "episode_number": 8, "title": "The Queen Who Ever Was", "air_date": "2024-08-04"}
+      ],
+      "videos": []
+    },
+    {
+      "provider": "tmdb",
+      "kind": "tv",
+      "external_id": "66732",
+      "title": "Stranger Things",
+      "original_title": "Stranger Things",
+      "release_year": 2016,
+      "origin_country": "US",
+      "original_language": "en",
+      "external_ids": {"imdb_id": "tt4574334"},
+      "alternative_titles": [],
+      "seasons": [
+        {"season_number": 1, "episode_count": 8, "is_complete": true},
+        {"season_number": 2, "episode_count": 9, "is_complete": true},
+        {"season_number": 3, "episode_count": 8, "is_complete": true},
+        {"season_number": 4, "episode_count": 9, "is_complete": true}
+      ],
+      "episodes": [
+        {"season_number": 1, "episode_number": 1, "title": "Chapter One: The Vanishing of Will Byers", "air_date": "2016-07-15"},
+        {"season_number": 3, "episode_number": 8, "title": "Chapter Eight: The Battle of Starcourt", "air_date": "2019-07-04"},
+        {"season_number": 4, "episode_number": 4, "title": "Chapter Four: Dear Billy", "air_date": "2022-05-27"},
+        {"season_number": 4, "episode_number": 7, "title": "Chapter Seven: The Massacre at Hawkins Lab", "air_date": "2022-05-27"},
+        {"season_number": 4, "episode_number": 9, "title": "Chapter Nine: The Piggyback", "air_date": "2022-07-01"}
+      ],
+      "videos": []
+    },
+    {
+      "provider": "tmdb",
+      "kind": "tv",
+      "external_id": "100088",
+      "title": "The Last of Us",
+      "original_title": "The Last of Us",
+      "release_year": 2023,
+      "origin_country": "US",
+      "original_language": "en",
+      "external_ids": {"imdb_id": "tt3581920"},
+      "alternative_titles": ["TLOU", "The Last of Us HBO"],
+      "seasons": [
+        {"season_number": 1, "episode_count": 9, "is_complete": true}
+      ],
+      "episodes": [
+        {"season_number": 1, "episode_number": 1, "title": "When You're Lost in the Darkness", "air_date": "2023-01-15"},
+        {"season_number": 1, "episode_number": 2, "title": "Infected", "air_date": "2023-01-22"},
+        {"season_number": 1, "episode_number": 3, "title": "Long, Long Time", "air_date": "2023-01-29"},
+        {"season_number": 1, "episode_number": 5, "title": "Endure and Survive", "air_date": "2023-02-12"},
+        {"season_number": 1, "episode_number": 9, "title": "Look for the Light", "air_date": "2023-03-12"}
+      ],
+      "videos": [
+        {"key": "uLtkt8BonwM", "name": "The Last of Us Season 1 Making Of Special", "site": "YouTube", "type": "Behind the Scenes", "language": "en", "scope": "season", "season": 1, "published_at": "2023-03-13T18:00:00Z"}
+      ]
+    },
+    {
+      "provider": "tmdb",
+      "kind": "tv",
+      "external_id": "106379",
+      "title": "Fallout",
+      "original_title": "Fallout",
+      "release_year": 2024,
+      "origin_country": "US",
+      "original_language": "en",
+      "external_ids": {"imdb_id": "tt12637874"},
+      "alternative_titles": ["Fallout TV", "Fallout Prime", "Fallout Amazon"],
+      "seasons": [
+        {"season_number": 1, "episode_count": 8, "is_complete": true}
+      ],
+      "episodes": [
+        {"season_number": 1, "episode_number": 1, "title": "The End", "air_date": "2024-04-10"},
+        {"season_number": 1, "episode_number": 4, "title": "The Ghouls", "air_date": "2024-04-10"},
+        {"season_number": 1, "episode_number": 6, "title": "The Trap", "air_date": "2024-04-10"},
+        {"season_number": 1, "episode_number": 8, "title": "The Beginning", "air_date": "2024-04-10"}
+      ],
+      "videos": []
+    },
+    {
+      "provider": "tmdb",
+      "kind": "tv",
+      "external_id": "2316",
+      "title": "The Office",
+      "original_title": "The Office",
+      "release_year": 2005,
+      "origin_country": "US",
+      "original_language": "en",
+      "external_ids": {"imdb_id": "tt0386676"},
+      "alternative_titles": ["The Office US", "The Office American", "Dunder Mifflin"],
+      "seasons": [
+        {"season_number": 1, "episode_count": 6, "is_complete": true},
+        {"season_number": 4, "episode_count": 19, "is_complete": true},
+        {"season_number": 5, "episode_count": 26, "is_complete": true},
+        {"season_number": 9, "episode_count": 25, "is_complete": true}
+      ],
+      "episodes": [
+        {"season_number": 1, "episode_number": 1, "title": "Pilot", "air_date": "2005-03-24"},
+        {"season_number": 4, "episode_number": 13, "title": "Dinner Party", "air_date": "2008-04-10"},
+        {"season_number": 5, "episode_number": 14, "title": "Stress Relief", "air_date": "2009-02-01"},
+        {"season_number": 9, "episode_number": 23, "title": "Finale", "air_date": "2013-05-16"}
+      ],
+      "videos": [
+        {"key": "tO4m8Z0K2qE", "name": "The Office US Season 4 Bloopers and Gag Reel", "site": "YouTube", "type": "Bloopers", "language": "en", "scope": "season", "season": 4, "published_at": "2008-09-02T12:00:00Z"}
+      ]
+    },
+    {
+      "provider": "tmdb",
+      "kind": "tv",
+      "external_id": "70523",
+      "title": "Dark",
+      "original_title": "Dark",
+      "release_year": 2017,
+      "origin_country": "DE",
+      "original_language": "de",
+      "external_ids": {"imdb_id": "tt5753856"},
+      "alternative_titles": ["Dark Netflix", "Dark 2017"],
+      "seasons": [
+        {"season_number": 1, "episode_count": 10, "is_complete": true},
+        {"season_number": 2, "episode_count": 8, "is_complete": true},
+        {"season_number": 3, "episode_count": 8, "is_complete": true}
+      ],
+      "episodes": [
+        {"season_number": 1, "episode_number": 1, "title": "Secrets", "original_title": "Geheimnisse", "air_date": "2017-12-01"},
+        {"season_number": 1, "episode_number": 2, "title": "Lies", "original_title": "Lügen", "air_date": "2017-12-01"},
+        {"season_number": 1, "episode_number": 10, "title": "Alpha and Omega", "original_title": "Alpha und Omega", "air_date": "2017-12-01"},
+        {"season_number": 2, "episode_number": 6, "title": "An Endless Cycle", "original_title": "Ein unendlicher Kreis", "air_date": "2019-06-21"},
+        {"season_number": 3, "episode_number": 8, "title": "The Paradise", "original_title": "Das Paradies", "air_date": "2020-06-27"}
+      ],
+      "videos": []
+    }
+  ]
+}
