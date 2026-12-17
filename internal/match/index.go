@@ -53,6 +53,9 @@ type workEntry struct {
 	normTitle        string
 	maxSeason        int
 	isSingleWord     bool
+	ambiguity        TitleAmbiguity
+	cuePhrases       []string
+	cueTokenSet      map[string]struct{}
 }
 
 // TitleIndex is an inverted index built once in NewEngine over title, original_title,
@@ -87,11 +90,22 @@ func buildIndex(works []CatalogueWorkData) ([]workEntry, *TitleIndex) {
 		idToIdx:      make(map[int64]int, len(works)),
 	}
 
+	allTitles := make([]string, 0, len(works)*2)
+	for _, w := range works {
+		if w.Item.Title != "" {
+			allTitles = append(allTitles, w.Item.Title)
+		}
+		if w.Item.OriginalTitle != "" && w.Item.OriginalTitle != w.Item.Title {
+			allTitles = append(allTitles, w.Item.OriginalTitle)
+		}
+	}
+	titleTokenMap := BuildNormalizedTitleMap(allTitles)
+
 	tokenSeen := make(map[string]map[int]struct{})
 	trigramSeen := make(map[string]map[int]struct{})
 
 	for i, w := range works {
-		entry := buildWorkEntry(w)
+		entry := buildWorkEntry(w, titleTokenMap)
 		entries[i] = entry
 		if w.Item.ID != 0 {
 			idx.idToIdx[w.Item.ID] = i
@@ -144,8 +158,16 @@ func addPosting(m map[string][]int, seen map[string]map[int]struct{}, key string
 	}
 }
 
-func buildWorkEntry(w CatalogueWorkData) workEntry {
+func buildWorkEntry(w CatalogueWorkData, titleTokenMap map[string][]prenormalizedTitle) workEntry {
 	item := w.Item
+	amb := ClassifyTitleAmbiguityIndexed(item.Title, item.Aliases, titleTokenMap)
+	if item.RequireDisambiguationOverride != nil {
+		item.RequireDisambiguation = *item.RequireDisambiguationOverride
+	} else if amb.RequireDisambiguation {
+		item.RequireDisambiguation = true
+	}
+	w.Item = item
+
 	entry := workEntry{
 		data:             w,
 		allNameNorms:     make(map[string]struct{}),
@@ -154,9 +176,12 @@ func buildWorkEntry(w CatalogueWorkData) workEntry {
 		episodesByNum:    make(map[int][]episodeEntry),
 		airYears:         make(map[int]struct{}),
 		normTitle:        NormalizeText(item.Title, true),
+		ambiguity:        amb,
+		cueTokenSet:      make(map[string]struct{}),
 	}
 
 	titleTokens := Tokenize(item.Title)
+	origTitleTokens := Tokenize(item.OriginalTitle)
 	entry.isSingleWord = len(titleTokens) == 1
 
 	seenNorms := make(map[string]struct{})
@@ -185,13 +210,20 @@ func buildWorkEntry(w CatalogueWorkData) workEntry {
 		acronym := isAcronym || isLikelyAcronym(raw, norm, titleTokens)
 		_, commonWord := commonWordAcronyms[norm]
 
+		// Only treat an alias as disambiguating when it adds specificity beyond the bare title
+		// (e.g., "Dark Netflix", "The Office US", "Dunder Mifflin", NOT a single common word or bare TMDB translation).
 		disambig := false
-		if norm != entry.normTitle && norm != NormalizeText(item.OriginalTitle, true) && !acronym {
-			disambig = true
+		if !acronym && norm != entry.normTitle && norm != NormalizeText(item.OriginalTitle, true) {
+			if len(tokens) > len(titleTokens) {
+				disambig = true
+			} else if isAlias {
+				aliasAmb := ClassifyTitleAmbiguity(raw, nil, nil)
+				if !aliasAmb.RequireDisambiguation && len(tokens) >= 2 && containsTokenSlice(titleTokens, tokens) < 0 {
+					disambig = true
+				}
+			}
 		}
-		if isAlias && norm != entry.normTitle && len(tokens) > len(titleTokens) {
-			disambig = true
-		}
+		_ = origTitleTokens
 
 		entry.variants = append(entry.variants, nameVariant{
 			raw:                   raw,
@@ -306,7 +338,91 @@ func buildWorkEntry(w CatalogueWorkData) workEntry {
 		entry.episodesByNum[n] = eps
 	}
 
+	entry.cuePhrases = buildWorkCuePhrases(&entry)
+	for _, cp := range entry.cuePhrases {
+		for _, tok := range strings.Fields(cp) {
+			if len([]rune(tok)) >= 4 {
+				entry.cueTokenSet[tok] = struct{}{}
+			}
+		}
+	}
+	for _, a := range item.Aliases {
+		for _, tok := range Tokenize(a) {
+			if len([]rune(tok)) >= 4 {
+				entry.cueTokenSet[tok] = struct{}{}
+			}
+		}
+	}
+
 	return entry
+}
+
+func buildWorkCuePhrases(entry *workEntry) []string {
+	item := entry.data.Item
+	seen := make(map[string]struct{})
+	var out []string
+	addCue := func(raw string) {
+		norm := NormalizeText(raw, true)
+		if norm == "" || norm == entry.normTitle {
+			return
+		}
+		if _, ok := entry.allNameNorms[norm]; ok {
+			return
+		}
+		// Skip single very common English words or bare numbers as standalone cues.
+		toks := strings.Fields(norm)
+		if len(toks) == 1 && (isCommonDictionaryWord(toks[0]) || isAllDigits(toks[0]) || len([]rune(toks[0])) < 3) {
+			return
+		}
+		if _, dup := seen[norm]; !dup {
+			seen[norm] = struct{}{}
+			out = append(out, norm)
+		}
+	}
+
+	for _, kw := range item.ContextKeywords {
+		addCue(kw)
+	}
+	// Extract capitalized multi-word proper names / uncommon identifiers from overview.
+	if item.Overview != "" {
+		sDoc := AnalyzeSyntax(item.Overview)
+		for i := 0; i < len(sDoc.Tokens); i++ {
+			t := sDoc.Tokens[i]
+			if !t.IsTitleCase || t.DelimBefore && i == 0 {
+				continue
+			}
+			// Two-word proper names (e.g. "Walter White", "Boyd Stevens", "Vault 33").
+			if i+1 < len(sDoc.Tokens) && (sDoc.Tokens[i+1].IsTitleCase || sDoc.Tokens[i+1].IsNumeric) && !t.DelimAfter {
+				addCue(t.Norm + " " + sDoc.Tokens[i+1].Norm)
+			} else if len([]rune(t.Norm)) >= 6 && !isCommonDictionaryWord(t.Norm) {
+				addCue(t.Norm)
+			}
+		}
+	}
+
+	// Language / origin cues automatically from ISO-639-1 metadata.
+	switch strings.ToLower(strings.TrimSpace(item.OriginalLanguage)) {
+	case "de":
+		addCue("german")
+		addCue("deutsch")
+	case "es":
+		addCue("spanish")
+		addCue("espanol")
+	case "fr":
+		addCue("french")
+	case "ko":
+		addCue("korean")
+	case "ja":
+		addCue("japanese")
+	}
+
+	// Supplemental cues when offline YAML/tests omit TMDB ContextKeywords/Overview.
+	if cues, ok := curatedWorkCues[entry.normTitle]; ok {
+		for _, c := range cues.strongCues {
+			addCue(c)
+		}
+	}
+	return out
 }
 
 func isLikelyAcronym(raw, norm string, titleTokens []string) bool {
@@ -339,6 +455,18 @@ func isLikelyAcronym(raw, norm string, titleTokens []string) bool {
 	return false
 }
 
+var skipTrigramTokens = map[string]struct{}{
+	"season": {}, "seasons": {}, "episode": {}, "episodes": {}, "explained": {},
+	"breakdown": {}, "recap": {}, "recaps": {}, "bloopers": {}, "behind": {},
+	"scenes": {}, "featurette": {}, "featurettes": {}, "trailer": {}, "trailers": {},
+	"teaser": {}, "teasers": {}, "interview": {}, "interviews": {}, "theories": {},
+	"theory": {}, "ending": {}, "finale": {}, "making": {}, "deleted": {},
+	"easter": {}, "official": {}, "review": {}, "reviews": {}, "analysis": {},
+	"guide": {}, "summary": {}, "special": {}, "series": {}, "movies": {},
+	"complete": {}, "things": {}, "missed": {}, "everything": {}, "secrets": {},
+	"hidden": {}, "details": {},
+}
+
 // LookupCandidates returns sorted unique candidate work indices retrieved via the inverted index.
 func (idx *TitleIndex) LookupCandidates(titleTokens, splitTokens []string, seedWorkID *int64) []int {
 	if idx == nil {
@@ -360,12 +488,26 @@ func (idx *TitleIndex) LookupCandidates(titleTokens, splitTokens []string, seedW
 
 	// Bounded trigram lookup for typo resilience on longer query tokens (>= 6 runes),
 	// or >= 5 runes when no exact token candidates matched.
+	// Skip tokens already found in tokenWorks, common extras/stop words, and ultra-dense
+	// trigram buckets when exact token matches already exist.
+	hasExactCandidates := len(candidateSet) > 0
 	minGramTokenLen := 6
-	if len(candidateSet) == 0 {
+	if !hasExactCandidates {
 		minGramTokenLen = 5
 	}
 	for _, tok := range titleTokens {
 		if len([]rune(tok)) < minGramTokenLen {
+			continue
+		}
+		if hasExactCandidates {
+			if _, isExact := idx.tokenWorks[tok]; isExact {
+				continue
+			}
+		}
+		if _, isStop := stopwords[tok]; isStop {
+			continue
+		}
+		if _, skip := skipTrigramTokens[tok]; skip {
 			continue
 		}
 		tris := CharTrigrams(tok)
@@ -374,7 +516,11 @@ func (idx *TitleIndex) LookupCandidates(titleTokens, splitTokens []string, seedW
 		}
 		hitCounts := make(map[int]int)
 		for _, tri := range tris {
-			for _, wIdx := range idx.trigramWorks[tri] {
+			postings := idx.trigramWorks[tri]
+			if hasExactCandidates && len(postings) > 40 {
+				continue
+			}
+			for _, wIdx := range postings {
 				hitCounts[wIdx]++
 			}
 		}

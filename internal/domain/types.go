@@ -140,28 +140,79 @@ type MatchSignal struct {
 	Weight float64 `json:"weight"`
 }
 
+// MatchVersion is the current deterministic matching engine version.
+const MatchVersion = 2
+
+// MatchOutcome classifies the result of candidate media matching.
+type MatchOutcome string
+
+const (
+	MatchOutcomeSingle    MatchOutcome = "single"
+	MatchOutcomeMulti     MatchOutcome = "multi"
+	MatchOutcomeAmbiguous MatchOutcome = "ambiguous"
+	MatchOutcomeNone      MatchOutcome = "none"
+)
+
+// CandidateScoreSummary summarizes one evaluated candidate work for explainable match traces.
+type CandidateScoreSummary struct {
+	CatalogueItemID int64   `json:"catalogue_item_id"`
+	ExternalID      string  `json:"external_id,omitempty"`
+	Title           string  `json:"title"`
+	Score           float64 `json:"score"`
+	RequireDisambig bool    `json:"require_disambiguation"`
+	MatchedVariant  string  `json:"matched_variant,omitempty"`
+	DecisionNote    string  `json:"decision_note,omitempty"`
+}
+
+// MatchTrace records the structured explainable evidence, penalties, and competing candidates for a match.
+type MatchTrace struct {
+	MatchVersion             int                     `json:"match_version"`
+	Outcome                  MatchOutcome            `json:"outcome"`
+	DecisionReason           string                  `json:"decision_reason,omitempty"`
+	PositiveEvidence         []MatchSignal           `json:"positive_evidence,omitempty"`
+	NegativeEvidence         []MatchSignal           `json:"negative_evidence,omitempty"`
+	AmbiguityPenalties       []MatchSignal           `json:"ambiguity_penalties,omitempty"`
+	CompetingCandidates      []CandidateScoreSummary `json:"competing_candidates,omitempty"`
+	ScoreDifference          float64                 `json:"score_difference"`
+	MediaConfidence          float64                 `json:"media_confidence"`
+	CoordinateConfidence     float64                 `json:"coordinate_confidence"`
+	ClassificationConfidence float64                 `json:"classification_confidence,omitempty"`
+	SpoilerConfidence        float64                 `json:"spoiler_confidence,omitempty"`
+	AIUsed                   bool                    `json:"ai_used,omitempty"`
+	AIProvider               string                  `json:"ai_provider,omitempty"`
+	AIDecision               string                  `json:"ai_decision,omitempty"`
+}
+
 // CatalogueItem represents a curated show or movie stored in local SQLite.
 type CatalogueItem struct {
-	ID                    int64             `json:"id"`
-	Provider              string            `json:"provider"`
-	Kind                  MediaKind         `json:"kind"`
-	ExternalID            string            `json:"external_id"`
-	Title                 string            `json:"title"`
-	OriginalTitle         string            `json:"original_title"`
-	DisplayName           string            `json:"display_name"`
-	ReleaseYear           *int              `json:"release_year,omitempty"`
-	OriginCountry         string            `json:"origin_country"`
-	OriginalLanguage      string            `json:"original_language"`
-	Aliases               []string          `json:"aliases"`
-	ExcludeTerms          []string          `json:"exclude_terms"`
-	ExternalIDs           map[string]string `json:"external_ids"`
-	RequireDisambiguation bool              `json:"require_disambiguation"`
-	Enabled               bool              `json:"enabled"`
-	MetadataSource        string            `json:"metadata_source"`
-	MetadataFetchedAt     string            `json:"metadata_fetched_at,omitempty"`
-	MetadataExpiresAt     string            `json:"metadata_expires_at,omitempty"`
-	CreatedAt             string            `json:"created_at"`
-	UpdatedAt             string            `json:"updated_at"`
+	ID                            int64             `json:"id"`
+	Provider                      string            `json:"provider"`
+	Kind                          MediaKind         `json:"kind"`
+	ExternalID                    string            `json:"external_id"`
+	Title                         string            `json:"title"`
+	OriginalTitle                 string            `json:"original_title"`
+	DisplayName                   string            `json:"display_name"`
+	ReleaseYear                   *int              `json:"release_year,omitempty"`
+	OriginCountry                 string            `json:"origin_country"`
+	OriginalLanguage              string            `json:"original_language"`
+	Aliases                       []string          `json:"aliases"`
+	ExcludeTerms                  []string          `json:"exclude_terms"`
+	ExternalIDs                   map[string]string `json:"external_ids"`
+	RequireDisambiguation         bool              `json:"require_disambiguation"`
+	RequireDisambiguationOverride *bool             `json:"require_disambiguation_override,omitempty"`
+	PosterPath                    string            `json:"poster_path,omitempty"`
+	BackdropPath                  string            `json:"backdrop_path,omitempty"`
+	Overview                      string            `json:"overview,omitempty"`
+	VoteAverage                   float64           `json:"vote_average,omitempty"`
+	Popularity                    float64           `json:"popularity,omitempty"`
+	Status                        string            `json:"status,omitempty"`
+	ContextKeywords               []string          `json:"context_keywords,omitempty"`
+	Enabled                       bool              `json:"enabled"`
+	MetadataSource                string            `json:"metadata_source"`
+	MetadataFetchedAt             string            `json:"metadata_fetched_at,omitempty"`
+	MetadataExpiresAt             string            `json:"metadata_expires_at,omitempty"`
+	CreatedAt                     string            `json:"created_at"`
+	UpdatedAt                     string            `json:"updated_at"`
 }
 
 // EpisodeRecord represents a season summary or aired episode in a CatalogueItem.
@@ -174,6 +225,10 @@ type EpisodeRecord struct {
 	IsSpecial       bool   `json:"is_special"`
 	Title           string `json:"title"`
 	OriginalTitle   string `json:"original_title"`
+	Overview        string `json:"overview,omitempty"`
+	StillPath       string `json:"still_path,omitempty"`
+	PosterPath      string `json:"poster_path,omitempty"`
+	Runtime         *int   `json:"runtime,omitempty"`
 	AirDate         string `json:"air_date"`
 	Ordering        string `json:"ordering"`
 	EpisodeCount    int    `json:"episode_count"`
@@ -215,6 +270,7 @@ type DiscoveredResource struct {
 	Language            string `json:"language"`
 	PublishedAt         string `json:"published_at,omitempty"`
 	DurationSeconds     *int   `json:"duration_seconds,omitempty"`
+	ThumbnailURL        string `json:"thumbnail_url,omitempty"`
 	IsShort             bool   `json:"is_short"`
 	RawMetadataJSON     string `json:"raw_metadata_json,omitempty"`
 	RawMetadataRedacted bool   `json:"raw_metadata_redacted"`
@@ -251,8 +307,12 @@ type CandidateAssociation struct {
 	RemoteVersion          int              `json:"remote_version"`
 	RemoteResourceDisabled bool             `json:"remote_resource_disabled"`
 	HumanOverrideLocked    bool             `json:"human_override_locked"`
+	HumanCorrected         bool             `json:"human_corrected"`
 	LockReason             string           `json:"lock_reason,omitempty"`
 	MatchVersion           int              `json:"match_version"`
+	MatchOutcome           MatchOutcome     `json:"match_outcome,omitempty"`
+	MatchTrace             *MatchTrace      `json:"match_trace,omitempty"`
+	MatchTraceJSON         string           `json:"match_trace_json,omitempty"`
 	CreatedAt              string           `json:"created_at"`
 	UpdatedAt              string           `json:"updated_at"`
 	Evidence               []MatchSignal    `json:"evidence,omitempty"`

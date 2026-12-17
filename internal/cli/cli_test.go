@@ -192,4 +192,31 @@ func TestCLIEndToEndOfflineWorkflow(t *testing.T) {
 	if !strings.Contains(out.String(), "discover (tmdb live): imported=1") {
 		t.Fatalf("expected 1 filtered studio video imported, got: %s", out.String())
 	}
+
+	// 12. reindex [--dry-run default] [--limit N] [--json] [--apply]
+	var reindexOut bytes.Buffer
+	seedFeedPath := filepath.Join(dir, "reindex_feed.jsonl")
+	seedLine := `{"id":"clipV2Test1","url":"https://www.youtube.com/watch?v=clipV2Test1","title":"From the Vault","channel":"TestChan","published_at":"2024-05-01T00:00:00Z","source_ref":"feed"}` + "\n"
+	if err := os.WriteFile(seedFeedPath, []byte(seedLine), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	runCmd("discover", "--provider", "jsonl", "--file", seedFeedPath)
+	if err := Run(context.Background(), []string{"--config", cfgPath, "reindex", "--limit", "1", "--json"}, &reindexOut, &dummyErr); err != nil {
+		t.Fatalf("reindex --limit 1 --json failed: %v", err)
+	}
+	var reindexPayload struct {
+		DryRun    bool `json:"dry_run"`
+		Evaluated int  `json:"evaluated"`
+	}
+	if err := json.Unmarshal(reindexOut.Bytes(), &reindexPayload); err != nil {
+		t.Fatalf("invalid reindex JSON %q: %v", reindexOut.String(), err)
+	}
+	if !reindexPayload.DryRun || reindexPayload.Evaluated != 1 {
+		t.Fatalf("expected dry_run=true evaluated=1, got %+v", reindexPayload)
+	}
+
+	reindexApply := runCmd("reindex", "--apply")
+	if !strings.Contains(reindexApply, "reindex (dry_run=false)") {
+		t.Fatalf("expected dry_run=false on --apply, got: %s", reindexApply)
+	}
 }

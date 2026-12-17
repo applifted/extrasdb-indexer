@@ -66,6 +66,7 @@ var (
 			patterns: []classPattern{
 				{label: "easter eggs", re: regexp.MustCompile(`\beaster eggs?\b`), weight: 0.95},
 				{label: "everything you missed", re: regexp.MustCompile(`\beverything you missed\b`), weight: 0.94},
+				{label: "what you missed", re: regexp.MustCompile(`\bwhat you missed\b`), weight: 0.93},
 				{label: "things you missed", re: regexp.MustCompile(`\bthings you missed\b`), weight: 0.93},
 				{label: "details you missed", re: regexp.MustCompile(`\bdetails you missed\b`), weight: 0.93},
 				{label: "secrets you missed", re: regexp.MustCompile(`\bsecrets you missed\b`), weight: 0.92},
@@ -109,15 +110,6 @@ var (
 			},
 		},
 		{
-			subcategory: domain.SubcategoryFeaturette,
-			patterns: []classPattern{
-				{label: "featurette", re: regexp.MustCompile(`\bfeaturettes?\b`), weight: 0.95},
-				{label: "inside the episode", re: regexp.MustCompile(`\binside (?:the )?episode\b`), weight: 0.93},
-				{label: "inside look", re: regexp.MustCompile(`\binside look\b`), weight: 0.90},
-				{label: "anatomy of a scene", re: regexp.MustCompile(`\banatomy of a scene\b`), weight: 0.91},
-			},
-		},
-		{
 			subcategory: domain.SubcategoryInterview,
 			patterns: []classPattern{
 				{label: "cast q&a", re: regexp.MustCompile(`\b(?:cast|creator|director|showrunner)\s+q\s*&\s*a\b`), weight: 0.95},
@@ -133,6 +125,7 @@ var (
 				{label: "video essay", re: regexp.MustCompile(`\bvideo essay\b`), weight: 0.96},
 				{label: "character study", re: regexp.MustCompile(`\bcharacter study\b`), weight: 0.93},
 				{label: "character/thematic analysis", re: regexp.MustCompile(`\b(?:character|thematic|cinematography|philosophical)\s+analysis\b`), weight: 0.93},
+				{label: "truth about essay", re: regexp.MustCompile(`\b(?:(?:dark|hidden|real)\s+)?truth about\b`), weight: 0.88},
 				{label: "essay", re: regexp.MustCompile(`\bessay\b`), weight: 0.90},
 			},
 		},
@@ -150,9 +143,6 @@ var (
 			subcategory: domain.SubcategoryTheory,
 			patterns: []classPattern{
 				{label: "fan theory", re: regexp.MustCompile(`\bfan theor(?:y|ies)\b`), weight: 0.95},
-				{label: "theory/theories", re: regexp.MustCompile(`\btheor(?:y|ies)\b`), weight: 0.92},
-				{label: "prediction", re: regexp.MustCompile(`\bpredictions?\b`), weight: 0.91},
-				{label: "what happens next", re: regexp.MustCompile(`\bwhat happens next\b`), weight: 0.89},
 			},
 		},
 		{
@@ -164,6 +154,14 @@ var (
 				{label: "spoiler review", re: regexp.MustCompile(`\bspoiler (?:review|discussion)\b`), weight: 0.90},
 				{label: "episode review", re: regexp.MustCompile(`\bepisode review\b`), weight: 0.89},
 				{label: "explained", re: regexp.MustCompile(`\bexplained\b`), weight: 0.88},
+			},
+		},
+		{
+			subcategory: domain.SubcategoryTheory,
+			patterns: []classPattern{
+				{label: "theory/theories", re: regexp.MustCompile(`\btheor(?:y|ies)\b`), weight: 0.92},
+				{label: "prediction", re: regexp.MustCompile(`\bpredictions?\b`), weight: 0.91},
+				{label: "what happens next", re: regexp.MustCompile(`\bwhat happens next\b`), weight: 0.89},
 			},
 		},
 		{
@@ -180,12 +178,18 @@ var (
 			},
 		},
 		{
+			// Match promo/announcement/teaser cues BEFORE generic featurette so TMDB "[Featurette]" tags
+			// on Release Date Announcements, First Looks, Inside Looks, and Official Announcements stay promos.
 			subcategory: domain.SubcategoryTeaser,
 			patterns: []classPattern{
 				{label: "official teaser", re: regexp.MustCompile(`\bofficial teaser\b`), weight: 0.96},
 				{label: "teaser trailer", re: regexp.MustCompile(`\bteaser trailer\b`), weight: 0.95},
+				{label: "release date announcement", re: regexp.MustCompile(`\brelease\s+date\s+announcement\b`), weight: 0.94},
+				{label: "official/special announcement", re: regexp.MustCompile(`\b(?:official|special|date|season\s+\d+)\s+announcements?\b`), weight: 0.92},
 				{label: "teaser", re: regexp.MustCompile(`\bteasers?\b`), weight: 0.93},
 				{label: "first look", re: regexp.MustCompile(`\bfirst look\b|\bsneak peek\b`), weight: 0.90},
+				{label: "inside look", re: regexp.MustCompile(`\binside look\b`), weight: 0.86},
+				{label: "announcement", re: regexp.MustCompile(`\bannouncements?\b`), weight: 0.89},
 				{label: "promo", re: regexp.MustCompile(`\bpromos?\b`), weight: 0.89},
 			},
 		},
@@ -194,7 +198,16 @@ var (
 			patterns: []classPattern{
 				{label: "official trailer", re: regexp.MustCompile(`\bofficial trailer\b`), weight: 0.96},
 				{label: "final/launch trailer", re: regexp.MustCompile(`\b(?:final|red band|launch|main) trailer\b`), weight: 0.95},
+				{label: "book trailer", re: regexp.MustCompile(`\bbook trailer\b`), weight: 0.95},
 				{label: "trailer", re: regexp.MustCompile(`\btrailers?\b`), weight: 0.92},
+			},
+		},
+		{
+			subcategory: domain.SubcategoryFeaturette,
+			patterns: []classPattern{
+				{label: "featurette", re: regexp.MustCompile(`\bfeaturettes?\b`), weight: 0.95},
+				{label: "inside the episode", re: regexp.MustCompile(`\binside (?:the )?episode\b`), weight: 0.93},
+				{label: "anatomy of a scene", re: regexp.MustCompile(`\banatomy of a scene\b`), weight: 0.91},
 			},
 		},
 	}

@@ -3,9 +3,12 @@ package classify
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/applifted/extrasdb-indexer/internal/domain"
@@ -990,5 +993,200 @@ func TestAIClassifierNoopAndHTTP(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "super-secret-openrouter-key") {
 		t.Fatalf("API key leaked in error message: %v", err)
+	}
+}
+
+func TestPromoFalsePositivesAndFutureSpoilerBoundaries(t *testing.T) {
+	t.Run("promo false positives stay trailer/teaser and deferred_v1 instead of featurette", func(t *testing.T) {
+		cases := []struct {
+			title    string
+			wantSubs []domain.Subcategory
+		}{
+			{
+				title:    "Stranger Things 5 | Official Release Date Announcement | Netflix [Featurette]",
+				wantSubs: []domain.Subcategory{domain.SubcategoryTeaser, domain.SubcategoryTrailer},
+			},
+			{
+				title:    "Dune Messiah Book Trailer Preview [Featurette]",
+				wantSubs: []domain.Subcategory{domain.SubcategoryTrailer, domain.SubcategoryTeaser},
+			},
+			{
+				title:    "Fallout Season 2 Official First Look / Teaser [Featurette]",
+				wantSubs: []domain.Subcategory{domain.SubcategoryTeaser, domain.SubcategoryTrailer},
+			},
+			{
+				title:    "Severance Season 3 Official Announcement | Apple TV+ [Featurette]",
+				wantSubs: []domain.Subcategory{domain.SubcategoryTeaser, domain.SubcategoryTrailer},
+			},
+		}
+		for _, tc := range cases {
+			c := Classify(domain.DiscoveredResource{Title: tc.title}, PolicyMapAllCompatible)
+			if !c.DeferredV1 {
+				t.Errorf("%q: expected DeferredV1=true for promo under map_all_compatible, got sub=%q (signals=%+v)",
+					tc.title, c.Subcategory, c.Evidence)
+			}
+			okSub := false
+			for _, ws := range tc.wantSubs {
+				if c.Subcategory == ws {
+					okSub = true
+				}
+			}
+			if !okSub {
+				t.Errorf("%q: expected subcategory in %v, got %q", tc.title, tc.wantSubs, c.Subcategory)
+			}
+		}
+	})
+
+	t.Run("future installment spoiler cues yield unknown spoiler boundary", func(t *testing.T) {
+		eps := []domain.EpisodeRecord{
+			{SeasonNumber: 5, EpisodeNumber: 1, Title: "S5E1"},
+			{SeasonNumber: 5, EpisodeNumber: 8, Title: "S5 Finale"},
+		}
+		cases := []struct {
+			name   string
+			title  string
+			target domain.TargetSpec
+			subcat domain.Subcategory
+		}{
+			{
+				name:   "Part III mentioned on Season 5 Part II target",
+				title:  "Stranger Things Season 5 Part II Ending Explained & Part III Theories",
+				target: domain.TargetSpec{Scope: domain.TargetScopeSeason, Season: domain.IntPtr(5), Ordering: "aired"},
+				subcat: domain.SubcategoryEndingExplained,
+			},
+			{
+				name:   "Season N+1 anticipation in current season video",
+				title:  "Severance Season 2 Episode 10 Breakdown & Season 3 Setups",
+				target: domain.TargetSpec{Scope: domain.TargetScopeEpisode, Season: domain.IntPtr(2), Episode: domain.IntPtr(10), Ordering: "aired"},
+				subcat: domain.SubcategoryBreakdown,
+			},
+			{
+				name:   "Series-wide blooper compilation without safe season scope",
+				title:  "Complete Series Bloopers and Gag Reel Compilation",
+				target: domain.TargetSpec{Scope: domain.TargetScopeSeason, Season: domain.IntPtr(1), Ordering: "aired"},
+				subcat: domain.SubcategoryBehindTheScenes,
+			},
+		}
+		for _, tc := range cases {
+			sp := AssessSpoilers(domain.DiscoveredResource{Title: tc.title}, tc.target, nil, eps, tc.subcat)
+			if sp.Spoilers.Status != domain.SpoilerUnknown || sp.Uncertainty == "" {
+				t.Errorf("%s (%q): expected SpoilerUnknown + uncertainty, got %+v (unc=%q, ev=%+v)",
+					tc.name, tc.title, sp.Spoilers, sp.Uncertainty, sp.Evidence)
+			}
+		}
+	})
+}
+
+type memClassifyBudgetStore struct {
+	mu       sync.Mutex
+	requests int
+	units    int
+	err      error
+}
+
+func (m *memClassifyBudgetStore) GetTodayAPIUsage(_ context.Context, _, _ string) (int, int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.err != nil {
+		return 0, 0, m.err
+	}
+	return m.requests, m.units, nil
+}
+
+func (m *memClassifyBudgetStore) RecordAPIUsage(_ context.Context, _, _ string, requestsDelta, unitsDelta int) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.requests += requestsDelta
+	m.units += unitsDelta
+	return nil
+}
+
+func TestAIClassifierBudgetGuardrailsAndConcurrency(t *testing.T) {
+	if _, ok := NewClassifierWithBudget("gemini", "gemini-2.5-flash", "", AIBudgetConfig{MaxCallsPerRun: 5}).(NoopClassifier); !ok {
+		t.Fatal("expected NoopClassifier when API key is empty")
+	}
+	if _, ok := NewClassifierWithBudget("none", "gemini-2.5-flash", "tok", AIBudgetConfig{MaxCallsPerRun: 5}).(NoopClassifier); !ok {
+		t.Fatal("expected NoopClassifier when provider is none")
+	}
+
+	target := domain.TargetSpec{Scope: domain.TargetScopeSeason, Season: domain.IntPtr(1), Ordering: "aired"}
+	res := domain.DiscoveredResource{Title: "Severance: Cold Harbor Special"}
+
+	// 1. Fail closed when budget store returns error.
+	cFail := NewClassifierWithBudget("gemini", "gemini-2.5-flash", "tok-fail", AIBudgetConfig{
+		MaxDailyBudgetUSD: 1.0,
+		Store:             &memClassifyBudgetStore{err: errors.New("db closed")},
+	})
+	if _, err := cFail.Classify(context.Background(), res, target); !errors.Is(err, ErrAIBudgetExceeded) {
+		t.Fatalf("expected ErrAIBudgetExceeded on failing budget store, got %v", err)
+	}
+
+	// 2. Daily spending cap checked against store.
+	bs := &memClassifyBudgetStore{requests: 5}
+	cDaily := NewClassifierWithBudget("gemini", "gemini-2.5-flash", "tok-daily", AIBudgetConfig{
+		MaxDailyBudgetUSD:       0.05,
+		EstimatedCostPerCallUSD: 0.01,
+		Store:                   bs,
+	})
+	if _, err := cDaily.Classify(context.Background(), res, target); !errors.Is(err, ErrAIBudgetExceeded) {
+		t.Fatalf("expected daily budget ErrAIBudgetExceeded at 5/5 prior calls, got %v", err)
+	}
+
+	// 3. Concurrent reservation safety under -race with MaxCallsPerRun: 1.
+	var hits atomic.Int32
+	gate := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		<-gate
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"candidates": []map[string]any{{
+				"content": map[string]any{"parts": []map[string]string{{
+					"text": `{"subcategory":"featurette","category_confidence":0.85,"spoiler_status":"through_season","spoiler_season":1,"spoiler_confidence":0.80,"reasoning":"special featurette"}`,
+				}}},
+			}},
+		})
+	}))
+	defer srv.Close()
+
+	liveStore := &memClassifyBudgetStore{}
+	cConc := NewClassifierWithBudget("gemini", "gemini-2.5-flash", "tok-conc", AIBudgetConfig{
+		MaxCallsPerRun:    1,
+		MaxDailyBudgetUSD: 1.0,
+		Store:             liveStore,
+	}).(*HTTPClassifier)
+	cConc.Endpoint = srv.URL
+
+	errs := make(chan error, 2)
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := cConc.Classify(context.Background(), res, target)
+			errs <- err
+		}()
+	}
+	for hits.Load() == 0 {
+	}
+	close(gate)
+	wg.Wait()
+	close(errs)
+
+	var okCount, errCount int
+	for err := range errs {
+		if err == nil {
+			okCount++
+		} else if errors.Is(err, ErrAIBudgetExceeded) {
+			errCount++
+		} else {
+			t.Fatalf("unexpected classify error: %v", err)
+		}
+	}
+	if okCount != 1 || errCount != 1 || hits.Load() != 1 {
+		t.Fatalf("expected 1 success, 1 ErrAIBudgetExceeded, 1 hit; got ok=%d err=%d hits=%d",
+			okCount, errCount, hits.Load())
+	}
+	if reqs, _, _ := liveStore.GetTodayAPIUsage(context.Background(), "ai", "gemini"); reqs != 1 {
+		t.Fatalf("expected 1 recorded AI usage call, got %d", reqs)
 	}
 }

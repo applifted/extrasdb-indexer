@@ -188,19 +188,29 @@ func (s *Store) UpsertCatalogueItem(ctx context.Context, item *domain.CatalogueI
 	if err != nil {
 		return err
 	}
+	kwJSON, err := json.Marshal(nonNilStrings(item.ContextKeywords))
+	if err != nil {
+		return err
+	}
 
 	var releaseYear sql.NullInt64
 	if item.ReleaseYear != nil {
 		releaseYear = sql.NullInt64{Int64: int64(*item.ReleaseYear), Valid: true}
+	}
+	var disambigOverride sql.NullInt64
+	if item.RequireDisambiguationOverride != nil {
+		disambigOverride = sql.NullInt64{Int64: int64(boolToInt(*item.RequireDisambiguationOverride)), Valid: true}
 	}
 
 	_, err = s.db.ExecContext(ctx, `
 		INSERT INTO catalogue_items (
 			provider, kind, external_id, title, original_title, display_name, release_year,
 			origin_country, original_language, aliases_json, exclude_terms_json, external_ids_json,
-			require_disambiguation, enabled, metadata_source, metadata_fetched_at, metadata_expires_at,
+			require_disambiguation, require_disambiguation_override,
+			poster_path, backdrop_path, overview, vote_average, popularity, status, context_keywords_json,
+			enabled, metadata_source, metadata_fetched_at, metadata_expires_at,
 			created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (provider, kind, external_id) DO UPDATE SET
 			title = excluded.title,
 			original_title = COALESCE(NULLIF(excluded.original_title, ''), catalogue_items.original_title),
@@ -215,6 +225,17 @@ func (s *Store) UpsertCatalogueItem(ctx context.Context, item *domain.CatalogueI
 				ELSE catalogue_items.external_ids_json
 			END,
 			require_disambiguation = excluded.require_disambiguation,
+			require_disambiguation_override = COALESCE(excluded.require_disambiguation_override, catalogue_items.require_disambiguation_override),
+			poster_path = COALESCE(NULLIF(excluded.poster_path, ''), catalogue_items.poster_path),
+			backdrop_path = COALESCE(NULLIF(excluded.backdrop_path, ''), catalogue_items.backdrop_path),
+			overview = COALESCE(NULLIF(excluded.overview, ''), catalogue_items.overview),
+			vote_average = CASE WHEN excluded.vote_average > 0 THEN excluded.vote_average ELSE catalogue_items.vote_average END,
+			popularity = CASE WHEN excluded.popularity > 0 THEN excluded.popularity ELSE catalogue_items.popularity END,
+			status = COALESCE(NULLIF(excluded.status, ''), catalogue_items.status),
+			context_keywords_json = CASE
+				WHEN excluded.context_keywords_json != '[]' THEN excluded.context_keywords_json
+				ELSE catalogue_items.context_keywords_json
+			END,
 			enabled = excluded.enabled,
 			metadata_source = excluded.metadata_source,
 			metadata_fetched_at = COALESCE(NULLIF(excluded.metadata_fetched_at, ''), catalogue_items.metadata_fetched_at),
@@ -223,7 +244,9 @@ func (s *Store) UpsertCatalogueItem(ctx context.Context, item *domain.CatalogueI
 	`,
 		item.Provider, string(item.Kind), item.ExternalID, item.Title, item.OriginalTitle, item.DisplayName,
 		releaseYear, item.OriginCountry, item.OriginalLanguage, string(aliasesJSON), string(excludeJSON),
-		string(extJSON), boolToInt(item.RequireDisambiguation), boolToInt(item.Enabled), item.MetadataSource,
+		string(extJSON), boolToInt(item.RequireDisambiguation), disambigOverride,
+		item.PosterPath, item.BackdropPath, item.Overview, item.VoteAverage, item.Popularity, item.Status, string(kwJSON),
+		boolToInt(item.Enabled), item.MetadataSource,
 		item.MetadataFetchedAt, item.MetadataExpiresAt, item.CreatedAt, item.UpdatedAt,
 	)
 	if err != nil {
@@ -241,7 +264,9 @@ func (s *Store) ListCatalogueItems(ctx context.Context, enabledOnly bool, limit 
 	query := `
 		SELECT id, provider, kind, external_id, title, original_title, display_name, release_year,
 		       origin_country, original_language, aliases_json, exclude_terms_json, external_ids_json,
-		       require_disambiguation, enabled, metadata_source, metadata_fetched_at, metadata_expires_at,
+		       require_disambiguation, require_disambiguation_override,
+		       poster_path, backdrop_path, overview, vote_average, popularity, status, context_keywords_json,
+		       enabled, metadata_source, metadata_fetched_at, metadata_expires_at,
 		       created_at, updated_at
 		FROM catalogue_items`
 	var args []any
@@ -276,7 +301,9 @@ func (s *Store) GetCatalogueItemByExternalID(ctx context.Context, provider strin
 	row := s.db.QueryRowContext(ctx, `
 		SELECT id, provider, kind, external_id, title, original_title, display_name, release_year,
 		       origin_country, original_language, aliases_json, exclude_terms_json, external_ids_json,
-		       require_disambiguation, enabled, metadata_source, metadata_fetched_at, metadata_expires_at,
+		       require_disambiguation, require_disambiguation_override,
+		       poster_path, backdrop_path, overview, vote_average, popularity, status, context_keywords_json,
+		       enabled, metadata_source, metadata_fetched_at, metadata_expires_at,
 		       created_at, updated_at
 		FROM catalogue_items
 		WHERE provider = ? AND kind = ? AND external_id = ?`,
@@ -304,13 +331,18 @@ func (s *Store) UpsertEpisodesBatch(ctx context.Context, records []domain.Episod
 	stmt, err := tx.PrepareContext(ctx, `
 		INSERT INTO seasons_episodes (
 			catalogue_item_id, season_number, episode_number, is_season_record, is_special,
-			title, original_title, air_date, ordering, episode_count, is_complete,
+			title, original_title, overview, still_path, poster_path, runtime,
+			air_date, ordering, episode_count, is_complete,
 			metadata_expires_at, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (catalogue_item_id, season_number, episode_number, is_season_record, ordering) DO UPDATE SET
 			is_special = excluded.is_special,
 			title = excluded.title,
 			original_title = excluded.original_title,
+			overview = COALESCE(NULLIF(excluded.overview, ''), seasons_episodes.overview),
+			still_path = COALESCE(NULLIF(excluded.still_path, ''), seasons_episodes.still_path),
+			poster_path = COALESCE(NULLIF(excluded.poster_path, ''), seasons_episodes.poster_path),
+			runtime = COALESCE(excluded.runtime, seasons_episodes.runtime),
 			air_date = excluded.air_date,
 			episode_count = excluded.episode_count,
 			is_complete = excluded.is_complete,
@@ -331,7 +363,8 @@ func (s *Store) UpsertEpisodesBatch(ctx context.Context, records []domain.Episod
 		}
 		if _, err := stmt.ExecContext(ctx,
 			r.CatalogueItemID, r.SeasonNumber, r.EpisodeNumber, boolToInt(r.IsSeasonRecord), boolToInt(r.IsSpecial),
-			r.Title, r.OriginalTitle, r.AirDate, ord, r.EpisodeCount, boolToInt(r.IsComplete),
+			r.Title, r.OriginalTitle, r.Overview, r.StillPath, r.PosterPath, nullIntPtr(r.Runtime),
+			r.AirDate, ord, r.EpisodeCount, boolToInt(r.IsComplete),
 			r.MetadataExpires, now, now,
 		); err != nil {
 			_ = tx.Rollback()
@@ -345,7 +378,8 @@ func (s *Store) UpsertEpisodesBatch(ctx context.Context, records []domain.Episod
 func (s *Store) ListEpisodesForWork(ctx context.Context, catalogueItemID int64) ([]domain.EpisodeRecord, error) {
 	query := `
 		SELECT id, catalogue_item_id, season_number, episode_number, is_season_record, is_special,
-		       title, original_title, air_date, ordering, episode_count, is_complete, metadata_expires_at
+		       title, original_title, overview, still_path, poster_path, runtime,
+		       air_date, ordering, episode_count, is_complete, metadata_expires_at
 		FROM seasons_episodes`
 	var args []any
 	if catalogueItemID > 0 {
@@ -364,11 +398,17 @@ func (s *Store) ListEpisodesForWork(ctx context.Context, catalogueItemID int64) 
 	for rows.Next() {
 		var r domain.EpisodeRecord
 		var isSeason, isSpecial, isComplete int
+		var rt sql.NullInt64
 		if err := rows.Scan(
 			&r.ID, &r.CatalogueItemID, &r.SeasonNumber, &r.EpisodeNumber, &isSeason, &isSpecial,
-			&r.Title, &r.OriginalTitle, &r.AirDate, &r.Ordering, &r.EpisodeCount, &isComplete, &r.MetadataExpires,
+			&r.Title, &r.OriginalTitle, &r.Overview, &r.StillPath, &r.PosterPath, &rt,
+			&r.AirDate, &r.Ordering, &r.EpisodeCount, &isComplete, &r.MetadataExpires,
 		); err != nil {
 			return nil, err
+		}
+		if rt.Valid {
+			v := int(rt.Int64)
+			r.Runtime = &v
 		}
 		r.IsSeasonRecord = isSeason == 1
 		r.IsSpecial = isSpecial == 1
@@ -529,12 +569,13 @@ func (s *Store) UpsertDiscoveredResource(ctx context.Context, res *domain.Discov
 		INSERT INTO discovered_resources (
 			provider, provider_item_id, canonical_url, source_id, source_kind, source_ref, permission_basis,
 			seed_catalogue_item_id, channel_id, channel_title, channel_verified, title, description_excerpt,
-			language, published_at, duration_seconds, is_short, raw_metadata_json, raw_metadata_redacted,
+			language, published_at, duration_seconds, thumbnail_url, is_short, raw_metadata_json, raw_metadata_redacted,
 			metadata_fetched_at, metadata_expires_at, processing_status, match_version, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (provider, provider_item_id) DO UPDATE SET
 			canonical_url = excluded.canonical_url,
 			source_id = COALESCE(excluded.source_id, discovered_resources.source_id),
+			seed_catalogue_item_id = COALESCE(excluded.seed_catalogue_item_id, discovered_resources.seed_catalogue_item_id),
 			channel_id = COALESCE(NULLIF(excluded.channel_id, ''), discovered_resources.channel_id),
 			channel_title = COALESCE(NULLIF(excluded.channel_title, ''), discovered_resources.channel_title),
 			channel_verified = CASE WHEN excluded.channel_verified = 1 THEN 1 ELSE discovered_resources.channel_verified END,
@@ -543,6 +584,7 @@ func (s *Store) UpsertDiscoveredResource(ctx context.Context, res *domain.Discov
 			language = excluded.language,
 			published_at = COALESCE(NULLIF(excluded.published_at, ''), discovered_resources.published_at),
 			duration_seconds = COALESCE(excluded.duration_seconds, discovered_resources.duration_seconds),
+			thumbnail_url = COALESCE(NULLIF(excluded.thumbnail_url, ''), discovered_resources.thumbnail_url),
 			is_short = excluded.is_short,
 			raw_metadata_json = excluded.raw_metadata_json,
 			raw_metadata_redacted = excluded.raw_metadata_redacted,
@@ -552,7 +594,7 @@ func (s *Store) UpsertDiscoveredResource(ctx context.Context, res *domain.Discov
 		res.Provider, res.ProviderItemID, res.CanonicalURL, nullInt64Ptr(res.SourceID), res.SourceKind, res.SourceRef,
 		res.PermissionBasis, nullInt64Ptr(res.SeedCatalogueItemID), res.ChannelID, res.ChannelTitle,
 		boolToInt(res.ChannelVerified), res.Title, res.DescriptionExcerpt, res.Language, res.PublishedAt,
-		nullIntPtr(res.DurationSeconds), boolToInt(res.IsShort), res.RawMetadataJSON, boolToInt(res.RawMetadataRedacted),
+		nullIntPtr(res.DurationSeconds), res.ThumbnailURL, boolToInt(res.IsShort), res.RawMetadataJSON, boolToInt(res.RawMetadataRedacted),
 		res.MetadataFetchedAt, res.MetadataExpiresAt, res.ProcessingStatus, res.MatchVersion, res.CreatedAt, res.UpdatedAt,
 	)
 	if err != nil {
@@ -578,12 +620,13 @@ func (s *Store) UpsertDiscoveredResourcesBatch(ctx context.Context, items []doma
 		INSERT INTO discovered_resources (
 			provider, provider_item_id, canonical_url, source_id, source_kind, source_ref, permission_basis,
 			seed_catalogue_item_id, channel_id, channel_title, channel_verified, title, description_excerpt,
-			language, published_at, duration_seconds, is_short, raw_metadata_json, raw_metadata_redacted,
+			language, published_at, duration_seconds, thumbnail_url, is_short, raw_metadata_json, raw_metadata_redacted,
 			metadata_fetched_at, metadata_expires_at, processing_status, match_version, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (provider, provider_item_id) DO UPDATE SET
 			title = excluded.title,
 			description_excerpt = excluded.description_excerpt,
+			thumbnail_url = COALESCE(NULLIF(excluded.thumbnail_url, ''), discovered_resources.thumbnail_url),
 			updated_at = excluded.updated_at
 	`)
 	if err != nil {
@@ -611,7 +654,7 @@ func (s *Store) UpsertDiscoveredResourcesBatch(ctx context.Context, items []doma
 			r.Provider, r.ProviderItemID, r.CanonicalURL, nullInt64Ptr(r.SourceID), r.SourceKind, r.SourceRef,
 			r.PermissionBasis, nullInt64Ptr(r.SeedCatalogueItemID), r.ChannelID, r.ChannelTitle,
 			boolToInt(r.ChannelVerified), r.Title, r.DescriptionExcerpt, lang, r.PublishedAt,
-			nullIntPtr(r.DurationSeconds), boolToInt(r.IsShort), rawMeta, boolToInt(r.RawMetadataRedacted),
+			nullIntPtr(r.DurationSeconds), r.ThumbnailURL, boolToInt(r.IsShort), rawMeta, boolToInt(r.RawMetadataRedacted),
 			r.MetadataFetchedAt, r.MetadataExpiresAt, status, r.MatchVersion, now, now,
 		); err != nil {
 			_ = tx.Rollback()
@@ -623,13 +666,22 @@ func (s *Store) UpsertDiscoveredResourcesBatch(ctx context.Context, items []doma
 
 // ListResourcesAfterID streams resources in bounded pages ordered strictly by id ASC so memory stays O(limit).
 func (s *Store) ListResourcesAfterID(ctx context.Context, afterID int64, limit int, includeAlreadyMatched bool) ([]domain.DiscoveredResource, error) {
+	return s.listResourcesAfterIDFiltered(ctx, afterID, limit, includeAlreadyMatched, nil)
+}
+
+// ListResourcesForReindex streams non-quarantined resources optionally filtered to match_version == *onlyVersion.
+func (s *Store) ListResourcesForReindex(ctx context.Context, afterID int64, limit int, onlyVersion *int) ([]domain.DiscoveredResource, error) {
+	return s.listResourcesAfterIDFiltered(ctx, afterID, limit, true, onlyVersion)
+}
+
+func (s *Store) listResourcesAfterIDFiltered(ctx context.Context, afterID int64, limit int, includeAlreadyMatched bool, onlyVersion *int) ([]domain.DiscoveredResource, error) {
 	if limit <= 0 {
 		limit = 250
 	}
 	query := `
 		SELECT id, provider, provider_item_id, canonical_url, source_id, source_kind, source_ref, permission_basis,
 		       seed_catalogue_item_id, channel_id, channel_title, channel_verified, title, description_excerpt,
-		       language, published_at, duration_seconds, is_short, raw_metadata_json, raw_metadata_redacted,
+		       language, published_at, duration_seconds, thumbnail_url, is_short, raw_metadata_json, raw_metadata_redacted,
 		       metadata_fetched_at, metadata_expires_at, processing_status, match_version, created_at, updated_at
 		FROM discovered_resources
 		WHERE id > ?`
@@ -638,6 +690,10 @@ func (s *Store) ListResourcesAfterID(ctx context.Context, afterID int64, limit i
 		query += ` AND processing_status = 'new'`
 	} else {
 		query += ` AND processing_status != 'quarantined'`
+	}
+	if onlyVersion != nil {
+		query += ` AND match_version = ?`
+		args = append(args, *onlyVersion)
 	}
 	query += ` ORDER BY id ASC LIMIT ?`
 	args = append(args, limit)
@@ -656,7 +712,7 @@ func (s *Store) ListResourcesAfterID(ctx context.Context, afterID int64, limit i
 		if err := rows.Scan(
 			&r.ID, &r.Provider, &r.ProviderItemID, &r.CanonicalURL, &sourceID, &r.SourceKind, &r.SourceRef, &r.PermissionBasis,
 			&seedID, &r.ChannelID, &r.ChannelTitle, &verified, &r.Title, &r.DescriptionExcerpt,
-			&r.Language, &r.PublishedAt, &dur, &isShort, &r.RawMetadataJSON, &redacted,
+			&r.Language, &r.PublishedAt, &dur, &r.ThumbnailURL, &isShort, &r.RawMetadataJSON, &redacted,
 			&r.MetadataFetchedAt, &r.MetadataExpiresAt, &r.ProcessingStatus, &r.MatchVersion, &r.CreatedAt, &r.UpdatedAt,
 		); err != nil {
 			return nil, err
@@ -702,18 +758,19 @@ func (s *Store) UpsertCandidateAssociation(ctx context.Context, cand *domain.Can
 	}
 
 	var existingID int64
-	var existingLocked int
+	var existingLocked, existingCorrected int
 	err = s.db.QueryRowContext(ctx,
-		`SELECT id, human_override_locked FROM candidate_associations
+		`SELECT id, human_override_locked, human_corrected FROM candidate_associations
 		 WHERE resource_id = ? AND catalogue_item_id = ? AND target_key = ? AND category = ?`,
 		cand.ResourceID, cand.CatalogueItemID, cand.TargetKey, string(cand.Category),
-	).Scan(&existingID, &existingLocked)
+	).Scan(&existingID, &existingLocked, &existingCorrected)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, err
 	}
-	if err == nil && existingLocked == 1 {
+	if err == nil && (existingLocked == 1 || existingCorrected == 1) {
 		cand.ID = existingID
-		cand.HumanOverrideLocked = true
+		cand.HumanOverrideLocked = existingLocked == 1
+		cand.HumanCorrected = existingCorrected == 1
 		return true, nil
 	}
 
@@ -725,6 +782,12 @@ func (s *Store) UpsertCandidateAssociation(ctx context.Context, cand *domain.Can
 	if err != nil {
 		return false, err
 	}
+
+	matchOutcome := string(cand.MatchOutcome)
+	if matchOutcome == "" {
+		matchOutcome = string(domain.MatchOutcomeSingle)
+	}
+	traceJSON := resolveTraceJSON(cand)
 
 	subState := cand.SubmissionState
 	if subState == "" {
@@ -748,8 +811,8 @@ func (s *Store) UpsertCandidateAssociation(ctx context.Context, cand *domain.Can
 			extra_targets_json, category, subcategory, deferred_v1_category,
 			spoiler_status, spoiler_season, spoiler_episode, spoiler_uncertainty,
 			media_confidence, target_confidence, category_confidence, spoiler_confidence, composite_confidence,
-			decision_bucket, submission_state, match_version, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			decision_bucket, submission_state, match_version, match_outcome, match_trace_json, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (resource_id, catalogue_item_id, target_key, category) DO UPDATE SET
 			extra_targets_json = excluded.extra_targets_json,
 			subcategory = excluded.subcategory,
@@ -769,14 +832,16 @@ func (s *Store) UpsertCandidateAssociation(ctx context.Context, cand *domain.Can
 				ELSE excluded.submission_state
 			END,
 			match_version = excluded.match_version,
+			match_outcome = excluded.match_outcome,
+			match_trace_json = excluded.match_trace_json,
 			updated_at = excluded.updated_at
-		WHERE candidate_associations.human_override_locked = 0`,
+		WHERE candidate_associations.human_override_locked = 0 AND candidate_associations.human_corrected = 0`,
 		cand.ResourceID, cand.CatalogueItemID, string(cand.Target.Scope),
 		nullIntPtr(cand.Target.Season), nullIntPtr(cand.Target.Episode), cand.Target.Ordering, cand.TargetKey,
 		string(extraJSON), string(cand.Category), string(cand.Subcategory), boolToInt(cand.DeferredV1Category),
 		string(cand.Spoilers.Status), nullIntPtr(cand.Spoilers.Season), nullIntPtr(cand.Spoilers.Episode), cand.SpoilerUncertainty,
 		cand.MediaConfidence, cand.TargetConfidence, cand.CategoryConfidence, cand.SpoilerConfidence, cand.CompositeConfidence,
-		string(cand.DecisionBucket), subState, cand.MatchVersion, now, now,
+		string(cand.DecisionBucket), subState, cand.MatchVersion, matchOutcome, traceJSON, now, now,
 	)
 	if err != nil {
 		_ = tx.Rollback()
@@ -847,7 +912,7 @@ func (s *Store) SaveMatchedBatch(ctx context.Context, batch []MatchedBatchItem) 
 	defer resStmt.Close()
 
 	candCheckStmt, err := tx.PrepareContext(ctx,
-		`SELECT id, human_override_locked FROM candidate_associations
+		`SELECT id, human_override_locked, human_corrected FROM candidate_associations
 		 WHERE resource_id = ? AND catalogue_item_id = ? AND target_key = ? AND category = ?`,
 	)
 	if err != nil {
@@ -856,14 +921,29 @@ func (s *Store) SaveMatchedBatch(ctx context.Context, batch []MatchedBatchItem) 
 	}
 	defer candCheckStmt.Close()
 
+	candInsertFreshStmt, err := tx.PrepareContext(ctx, `
+		INSERT INTO candidate_associations (
+			resource_id, catalogue_item_id, target_scope, target_season, target_episode, target_ordering, target_key,
+			extra_targets_json, category, subcategory, deferred_v1_category,
+			spoiler_status, spoiler_season, spoiler_episode, spoiler_uncertainty,
+			media_confidence, target_confidence, category_confidence, spoiler_confidence, composite_confidence,
+			decision_bucket, submission_state, match_version, match_outcome, match_trace_json, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	)
+	if err != nil {
+		_ = tx.Rollback()
+		return 0, err
+	}
+	defer candInsertFreshStmt.Close()
+
 	candUpsertStmt, err := tx.PrepareContext(ctx, `
 		INSERT INTO candidate_associations (
 			resource_id, catalogue_item_id, target_scope, target_season, target_episode, target_ordering, target_key,
 			extra_targets_json, category, subcategory, deferred_v1_category,
 			spoiler_status, spoiler_season, spoiler_episode, spoiler_uncertainty,
 			media_confidence, target_confidence, category_confidence, spoiler_confidence, composite_confidence,
-			decision_bucket, submission_state, match_version, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			decision_bucket, submission_state, match_version, match_outcome, match_trace_json, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (resource_id, catalogue_item_id, target_key, category) DO UPDATE SET
 			extra_targets_json = excluded.extra_targets_json,
 			subcategory = excluded.subcategory,
@@ -883,14 +963,55 @@ func (s *Store) SaveMatchedBatch(ctx context.Context, batch []MatchedBatchItem) 
 				ELSE excluded.submission_state
 			END,
 			match_version = excluded.match_version,
+			match_outcome = excluded.match_outcome,
+			match_trace_json = excluded.match_trace_json,
 			updated_at = excluded.updated_at
-		WHERE candidate_associations.human_override_locked = 0`,
+		WHERE candidate_associations.human_override_locked = 0 AND candidate_associations.human_corrected = 0`,
 	)
 	if err != nil {
 		_ = tx.Rollback()
 		return 0, err
 	}
 	defer candUpsertStmt.Close()
+
+	delAllUnlockedStmt, err := tx.PrepareContext(ctx,
+		`DELETE FROM candidate_associations
+		 WHERE resource_id = ? AND human_override_locked = 0 AND human_corrected = 0
+		   AND remote_mapping_id = '' AND submission_state NOT IN ('submitted', 'duplicate_remote')`,
+	)
+	if err != nil {
+		_ = tx.Rollback()
+		return 0, err
+	}
+	defer delAllUnlockedStmt.Close()
+
+	delStaleUnlockedStmt, err := tx.PrepareContext(ctx,
+		`DELETE FROM candidate_associations
+		 WHERE resource_id = ? AND NOT (catalogue_item_id = ? AND target_key = ? AND category = ?)
+		   AND human_override_locked = 0 AND human_corrected = 0
+		   AND remote_mapping_id = '' AND submission_state NOT IN ('submitted', 'duplicate_remote')`,
+	)
+	if err != nil {
+		_ = tx.Rollback()
+		return 0, err
+	}
+	defer delStaleUnlockedStmt.Close()
+
+	supersedeSubmittedStmt, err := tx.PrepareContext(ctx,
+		`UPDATE candidate_associations
+		 SET submission_state = 'skipped_unresolved',
+		     match_version = ?,
+		     lock_reason = 'superseded by reindex',
+		     updated_at = ?
+		 WHERE resource_id = ? AND human_override_locked = 0 AND human_corrected = 0
+		   AND NOT (catalogue_item_id = ? AND target_key = ? AND category = ?)
+		   AND (remote_mapping_id != '' OR submission_state IN ('submitted', 'duplicate_remote'))`,
+	)
+	if err != nil {
+		_ = tx.Rollback()
+		return 0, err
+	}
+	defer supersedeSubmittedStmt.Close()
 
 	candIDStmt, err := tx.PrepareContext(ctx,
 		`SELECT id FROM candidate_associations WHERE resource_id = ? AND catalogue_item_id = ? AND target_key = ? AND category = ?`,
@@ -917,18 +1038,19 @@ func (s *Store) SaveMatchedBatch(ctx context.Context, batch []MatchedBatchItem) 
 	}
 	defer insEvStmt.Close()
 
-	resLockedStmt, err := tx.PrepareContext(ctx,
-		`SELECT EXISTS(SELECT 1 FROM candidate_associations WHERE resource_id = ? AND human_override_locked = 1)`,
+	resStateStmt, err := tx.PrepareContext(ctx,
+		`SELECT COUNT(*), COALESCE(MAX(CASE WHEN human_override_locked = 1 OR human_corrected = 1 THEN 1 ELSE 0 END), 0)
+		 FROM candidate_associations WHERE resource_id = ?`,
 	)
 	if err != nil {
 		_ = tx.Rollback()
 		return 0, err
 	}
-	defer resLockedStmt.Close()
+	defer resStateStmt.Close()
 
 	for _, item := range batch {
-		var hasAnyLock int
-		if err := resLockedStmt.QueryRowContext(ctx, item.ResourceID).Scan(&hasAnyLock); err != nil {
+		var existingCount, hasAnyLock int
+		if err := resStateStmt.QueryRowContext(ctx, item.ResourceID).Scan(&existingCount, &hasAnyLock); err != nil {
 			_ = tx.Rollback()
 			return lockedSkipped, err
 		}
@@ -941,6 +1063,16 @@ func (s *Store) SaveMatchedBatch(ctx context.Context, batch []MatchedBatchItem) 
 			return lockedSkipped, err
 		}
 		if item.Candidate == nil {
+			if existingCount > 0 {
+				if _, err := delAllUnlockedStmt.ExecContext(ctx, item.ResourceID); err != nil {
+					_ = tx.Rollback()
+					return lockedSkipped, err
+				}
+				if _, err := supersedeSubmittedStmt.ExecContext(ctx, item.MatchVersion, now, item.ResourceID, -1, "", ""); err != nil {
+					_ = tx.Rollback()
+					return lockedSkipped, err
+				}
+			}
 			continue
 		}
 		c := item.Candidate
@@ -951,18 +1083,30 @@ func (s *Store) SaveMatchedBatch(ctx context.Context, batch []MatchedBatchItem) 
 			c.Target.Ordering = "aired"
 		}
 
-		var exID int64
-		var exLocked int
-		err := candCheckStmt.QueryRowContext(ctx, c.ResourceID, c.CatalogueItemID, c.TargetKey, string(c.Category)).Scan(&exID, &exLocked)
-		if err == nil && exLocked == 1 {
-			c.ID = exID
-			c.HumanOverrideLocked = true
-			lockedSkipped++
-			continue
-		}
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			_ = tx.Rollback()
-			return lockedSkipped, err
+		if existingCount > 0 {
+			var exID int64
+			var exLocked, exCorrected int
+			err := candCheckStmt.QueryRowContext(ctx, c.ResourceID, c.CatalogueItemID, c.TargetKey, string(c.Category)).Scan(&exID, &exLocked, &exCorrected)
+			if err == nil && (exLocked == 1 || exCorrected == 1) {
+				c.ID = exID
+				c.HumanOverrideLocked = exLocked == 1
+				c.HumanCorrected = exCorrected == 1
+				lockedSkipped++
+				continue
+			}
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				_ = tx.Rollback()
+				return lockedSkipped, err
+			}
+
+			if _, err := delStaleUnlockedStmt.ExecContext(ctx, c.ResourceID, c.CatalogueItemID, c.TargetKey, string(c.Category)); err != nil {
+				_ = tx.Rollback()
+				return lockedSkipped, err
+			}
+			if _, err := supersedeSubmittedStmt.ExecContext(ctx, item.MatchVersion, now, c.ResourceID, c.CatalogueItemID, c.TargetKey, string(c.Category)); err != nil {
+				_ = tx.Rollback()
+				return lockedSkipped, err
+			}
 		}
 
 		extraJSON := "[]"
@@ -974,6 +1118,11 @@ func (s *Store) SaveMatchedBatch(ctx context.Context, batch []MatchedBatchItem) 
 			}
 			extraJSON = string(b)
 		}
+		matchOutcome := string(c.MatchOutcome)
+		if matchOutcome == "" {
+			matchOutcome = string(domain.MatchOutcomeSingle)
+		}
+		traceJSON := resolveTraceJSON(c)
 
 		subState := c.SubmissionState
 		if subState == "" {
@@ -986,27 +1135,48 @@ func (s *Store) SaveMatchedBatch(ctx context.Context, batch []MatchedBatchItem) 
 			}
 		}
 
-		if _, err := candUpsertStmt.ExecContext(ctx,
-			c.ResourceID, c.CatalogueItemID, string(c.Target.Scope),
-			nullIntPtr(c.Target.Season), nullIntPtr(c.Target.Episode), c.Target.Ordering, c.TargetKey,
-			extraJSON, string(c.Category), string(c.Subcategory), boolToInt(c.DeferredV1Category),
-			string(c.Spoilers.Status), nullIntPtr(c.Spoilers.Season), nullIntPtr(c.Spoilers.Episode), c.SpoilerUncertainty,
-			c.MediaConfidence, c.TargetConfidence, c.CategoryConfidence, c.SpoilerConfidence, c.CompositeConfidence,
-			string(c.DecisionBucket), subState, c.MatchVersion, now, now,
-		); err != nil {
-			_ = tx.Rollback()
-			return lockedSkipped, err
+		if existingCount == 0 {
+			sqlRes, err := candInsertFreshStmt.ExecContext(ctx,
+				c.ResourceID, c.CatalogueItemID, string(c.Target.Scope),
+				nullIntPtr(c.Target.Season), nullIntPtr(c.Target.Episode), c.Target.Ordering, c.TargetKey,
+				extraJSON, string(c.Category), string(c.Subcategory), boolToInt(c.DeferredV1Category),
+				string(c.Spoilers.Status), nullIntPtr(c.Spoilers.Season), nullIntPtr(c.Spoilers.Episode), c.SpoilerUncertainty,
+				c.MediaConfidence, c.TargetConfidence, c.CategoryConfidence, c.SpoilerConfidence, c.CompositeConfidence,
+				string(c.DecisionBucket), subState, c.MatchVersion, matchOutcome, traceJSON, now, now,
+			)
+			if err != nil {
+				_ = tx.Rollback()
+				return lockedSkipped, err
+			}
+			c.ID, err = sqlRes.LastInsertId()
+			if err != nil {
+				_ = tx.Rollback()
+				return lockedSkipped, err
+			}
+		} else {
+			if _, err := candUpsertStmt.ExecContext(ctx,
+				c.ResourceID, c.CatalogueItemID, string(c.Target.Scope),
+				nullIntPtr(c.Target.Season), nullIntPtr(c.Target.Episode), c.Target.Ordering, c.TargetKey,
+				extraJSON, string(c.Category), string(c.Subcategory), boolToInt(c.DeferredV1Category),
+				string(c.Spoilers.Status), nullIntPtr(c.Spoilers.Season), nullIntPtr(c.Spoilers.Episode), c.SpoilerUncertainty,
+				c.MediaConfidence, c.TargetConfidence, c.CategoryConfidence, c.SpoilerConfidence, c.CompositeConfidence,
+				string(c.DecisionBucket), subState, c.MatchVersion, matchOutcome, traceJSON, now, now,
+			); err != nil {
+				_ = tx.Rollback()
+				return lockedSkipped, err
+			}
+
+			if err := candIDStmt.QueryRowContext(ctx, c.ResourceID, c.CatalogueItemID, c.TargetKey, string(c.Category)).Scan(&c.ID); err != nil {
+				_ = tx.Rollback()
+				return lockedSkipped, err
+			}
+
+			if _, err := delEvStmt.ExecContext(ctx, c.ID); err != nil {
+				_ = tx.Rollback()
+				return lockedSkipped, err
+			}
 		}
 
-		if err := candIDStmt.QueryRowContext(ctx, c.ResourceID, c.CatalogueItemID, c.TargetKey, string(c.Category)).Scan(&c.ID); err != nil {
-			_ = tx.Rollback()
-			return lockedSkipped, err
-		}
-
-		if _, err := delEvStmt.ExecContext(ctx, c.ID); err != nil {
-			_ = tx.Rollback()
-			return lockedSkipped, err
-		}
 		for _, ev := range c.Evidence {
 			if _, err := insEvStmt.ExecContext(ctx, c.ID, ev.Stage, ev.Text, ev.Weight, now); err != nil {
 				_ = tx.Rollback()
@@ -1023,16 +1193,21 @@ func (s *Store) SaveMatchedBatch(ctx context.Context, batch []MatchedBatchItem) 
 
 // CandidateView combines CandidateAssociation with joined resource + work metadata needed for submission and reporting.
 type CandidateView struct {
-	Candidate       domain.CandidateAssociation
-	WorkExternalID  string
-	WorkKind        domain.MediaKind
-	WorkTitle       string
-	ResourceURL     string
-	ResourceLang    string
-	ResourceCreator string
-	SourceKind      string
-	SourceRef       string
-	PermissionBasis string
+	Candidate               domain.CandidateAssociation
+	WorkExternalID          string
+	WorkKind                domain.MediaKind
+	WorkTitle               string
+	ResourceURL             string
+	ResourceTitle           string
+	ResourceThumbnailURL    string
+	ResourceDurationSeconds *int
+	ResourceLang            string
+	ResourceCreator         string
+	ResourceCreatorID       string
+	ResourcePublishedAt     string
+	SourceKind              string
+	SourceRef               string
+	PermissionBasis         string
 }
 
 // ListCandidatesAfterID streams candidates ordered by id ASC with joined metadata.
@@ -1040,19 +1215,7 @@ func (s *Store) ListCandidatesAfterID(ctx context.Context, afterID int64, limit 
 	if limit <= 0 {
 		limit = 250
 	}
-	query := `
-		SELECT c.id, c.resource_id, c.catalogue_item_id, c.target_scope, c.target_season, c.target_episode, c.target_ordering, c.target_key,
-		       c.extra_targets_json, c.category, c.subcategory, c.deferred_v1_category,
-		       c.spoiler_status, c.spoiler_season, c.spoiler_episode, c.spoiler_uncertainty,
-		       c.media_confidence, c.target_confidence, c.category_confidence, c.spoiler_confidence, c.composite_confidence,
-		       c.decision_bucket, c.submission_state, c.remote_mapping_id, c.remote_review_state, c.remote_version,
-		       c.remote_resource_disabled, c.human_override_locked, c.lock_reason, c.match_version, c.created_at, c.updated_at,
-		       w.external_id, w.kind, w.display_name,
-		       r.canonical_url, r.language, r.channel_title, r.source_kind, r.source_ref, r.permission_basis
-		FROM candidate_associations c
-		JOIN catalogue_items w ON w.id = c.catalogue_item_id
-		JOIN discovered_resources r ON r.id = c.resource_id
-		WHERE c.id > ?`
+	query := candidateViewSelectSQL() + ` WHERE c.id > ?`
 	args := []any{afterID}
 	if len(states) > 0 {
 		placeholders := make([]string, len(states))
@@ -1065,6 +1228,33 @@ func (s *Store) ListCandidatesAfterID(ctx context.Context, afterID int64, limit 
 	query += ` ORDER BY c.id ASC LIMIT ?`
 	args = append(args, limit)
 
+	return s.queryCandidateViews(ctx, query, args...)
+}
+
+// ListCandidatesForResource loads existing candidate associations for one resource ordered by id ASC.
+func (s *Store) ListCandidatesForResource(ctx context.Context, resourceID int64) ([]CandidateView, error) {
+	query := candidateViewSelectSQL() + ` WHERE c.resource_id = ? ORDER BY c.id ASC`
+	return s.queryCandidateViews(ctx, query, resourceID)
+}
+
+func candidateViewSelectSQL() string {
+	return `
+		SELECT c.id, c.resource_id, c.catalogue_item_id, c.target_scope, c.target_season, c.target_episode, c.target_ordering, c.target_key,
+		       c.extra_targets_json, c.category, c.subcategory, c.deferred_v1_category,
+		       c.spoiler_status, c.spoiler_season, c.spoiler_episode, c.spoiler_uncertainty,
+		       c.media_confidence, c.target_confidence, c.category_confidence, c.spoiler_confidence, c.composite_confidence,
+		       c.decision_bucket, c.submission_state, c.remote_mapping_id, c.remote_review_state, c.remote_version,
+		       c.remote_resource_disabled, c.human_override_locked, c.human_corrected, c.lock_reason,
+		       c.match_version, c.match_outcome, c.match_trace_json, c.created_at, c.updated_at,
+		       w.external_id, w.kind, w.display_name,
+		       r.canonical_url, r.title, r.thumbnail_url, r.duration_seconds, r.language,
+		       r.channel_title, r.channel_id, r.published_at, r.source_kind, r.source_ref, r.permission_basis
+		FROM candidate_associations c
+		JOIN catalogue_items w ON w.id = c.catalogue_item_id
+		JOIN discovered_resources r ON r.id = c.resource_id`
+}
+
+func (s *Store) queryCandidateViews(ctx context.Context, query string, args ...any) ([]CandidateView, error) {
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -1075,24 +1265,39 @@ func (s *Store) ListCandidatesAfterID(ctx context.Context, afterID int64, limit 
 	for rows.Next() {
 		var cv CandidateView
 		var c = &cv.Candidate
-		var tSeason, tEpisode, sSeason, sEpisode sql.NullInt64
-		var extraJSON string
-		var deferred, disabled, locked int
+		var tSeason, tEpisode, sSeason, sEpisode, resDur sql.NullInt64
+		var extraJSON, matchOutcome, traceJSON string
+		var deferred, disabled, locked, corrected int
 		if err := rows.Scan(
 			&c.ID, &c.ResourceID, &c.CatalogueItemID, &c.Target.Scope, &tSeason, &tEpisode, &c.Target.Ordering, &c.TargetKey,
 			&extraJSON, &c.Category, &c.Subcategory, &deferred,
 			&c.Spoilers.Status, &sSeason, &sEpisode, &c.SpoilerUncertainty,
 			&c.MediaConfidence, &c.TargetConfidence, &c.CategoryConfidence, &c.SpoilerConfidence, &c.CompositeConfidence,
 			&c.DecisionBucket, &c.SubmissionState, &c.RemoteMappingID, &c.RemoteReviewState, &c.RemoteVersion,
-			&disabled, &locked, &c.LockReason, &c.MatchVersion, &c.CreatedAt, &c.UpdatedAt,
+			&disabled, &locked, &corrected, &c.LockReason,
+			&c.MatchVersion, &matchOutcome, &traceJSON, &c.CreatedAt, &c.UpdatedAt,
 			&cv.WorkExternalID, &cv.WorkKind, &cv.WorkTitle,
-			&cv.ResourceURL, &cv.ResourceLang, &cv.ResourceCreator, &cv.SourceKind, &cv.SourceRef, &cv.PermissionBasis,
+			&cv.ResourceURL, &cv.ResourceTitle, &cv.ResourceThumbnailURL, &resDur, &cv.ResourceLang,
+			&cv.ResourceCreator, &cv.ResourceCreatorID, &cv.ResourcePublishedAt, &cv.SourceKind, &cv.SourceRef, &cv.PermissionBasis,
 		); err != nil {
 			return nil, err
 		}
 		c.DeferredV1Category = deferred == 1
 		c.RemoteResourceDisabled = disabled == 1
 		c.HumanOverrideLocked = locked == 1
+		c.HumanCorrected = corrected == 1
+		c.MatchOutcome = domain.MatchOutcome(matchOutcome)
+		c.MatchTraceJSON = traceJSON
+		if traceJSON != "" && traceJSON != "{}" {
+			var tr domain.MatchTrace
+			if json.Unmarshal([]byte(traceJSON), &tr) == nil {
+				c.MatchTrace = &tr
+			}
+		}
+		if resDur.Valid {
+			v := int(resDur.Int64)
+			cv.ResourceDurationSeconds = &v
+		}
 		if tSeason.Valid {
 			v := int(tSeason.Int64)
 			c.Target.Season = &v
@@ -1188,12 +1393,27 @@ func (s *Store) RecordSubmission(ctx context.Context, params struct {
 
 // ApplyRemoteSyncState synchronizes ExtrasDB review_state / version / disabled state onto local candidates and locks human decisions!
 func (s *Store) ApplyRemoteSyncState(ctx context.Context, remoteMappingID string, reviewState string, version int, resourceDisabled bool) (int64, error) {
+	return s.applyRemoteSyncState(ctx, remoteMappingID, reviewState, version, resourceDisabled, false)
+}
+
+// MarkCandidateHumanCorrected locks a remote-moderated/corrected mapping so reindex/reprocess never overwrites human decisions.
+func (s *Store) MarkCandidateHumanCorrected(ctx context.Context, remoteMappingID string, reviewState string, version int, resourceDisabled bool) (int64, error) {
+	return s.applyRemoteSyncState(ctx, remoteMappingID, reviewState, version, resourceDisabled, true)
+}
+
+func (s *Store) applyRemoteSyncState(ctx context.Context, remoteMappingID string, reviewState string, version int, resourceDisabled, humanCorrected bool) (int64, error) {
 	lock := 0
 	reason := ""
 	switch reviewState {
 	case "approved", "rejected", "withdrawn":
 		lock = 1
 		reason = "synced remote review_state=" + reviewState
+	}
+	if humanCorrected {
+		lock = 1
+		if reason == "" {
+			reason = "synced remote human correction"
+		}
 	}
 	if resourceDisabled {
 		lock = 1
@@ -1206,6 +1426,7 @@ func (s *Store) ApplyRemoteSyncState(ctx context.Context, remoteMappingID string
 		    remote_version = ?,
 		    remote_resource_disabled = ?,
 		    human_override_locked = CASE WHEN ? = 1 THEN 1 ELSE human_override_locked END,
+		    human_corrected = CASE WHEN ? = 1 THEN 1 ELSE human_corrected END,
 		    lock_reason = CASE WHEN ? = 1 THEN ? ELSE lock_reason END,
 		    submission_state = CASE
 		      WHEN ? = 1 THEN 'quarantined'
@@ -1214,7 +1435,7 @@ func (s *Store) ApplyRemoteSyncState(ctx context.Context, remoteMappingID string
 		    END,
 		    updated_at = ?
 		WHERE remote_mapping_id = ?`,
-		reviewState, version, boolToInt(resourceDisabled), lock, lock, reason, boolToInt(resourceDisabled), nowUTC(), remoteMappingID,
+		reviewState, version, boolToInt(resourceDisabled), lock, boolToInt(humanCorrected), lock, reason, boolToInt(resourceDisabled), nowUTC(), remoteMappingID,
 	)
 	if err != nil {
 		return 0, err
@@ -1359,6 +1580,7 @@ func (s *Store) PruneExpiredProviderMetadata(ctx context.Context, nowISO string)
 		SET title = '[redacted: expired provider metadata]',
 		    description_excerpt = '',
 		    channel_title = '',
+		    thumbnail_url = '',
 		    raw_metadata_json = '{}',
 		    raw_metadata_redacted = 1,
 		    updated_at = ?
@@ -1494,13 +1716,15 @@ type rowScanner interface {
 
 func scanCatalogueItem(row rowScanner) (domain.CatalogueItem, error) {
 	var item domain.CatalogueItem
-	var releaseYear sql.NullInt64
-	var aliasesJSON, excludeJSON, extJSON string
+	var releaseYear, disambigOverride sql.NullInt64
+	var aliasesJSON, excludeJSON, extJSON, kwJSON string
 	var reqDisambig, enabled int
 	err := row.Scan(
 		&item.ID, &item.Provider, &item.Kind, &item.ExternalID, &item.Title, &item.OriginalTitle, &item.DisplayName,
 		&releaseYear, &item.OriginCountry, &item.OriginalLanguage, &aliasesJSON, &excludeJSON, &extJSON,
-		&reqDisambig, &enabled, &item.MetadataSource, &item.MetadataFetchedAt, &item.MetadataExpiresAt,
+		&reqDisambig, &disambigOverride,
+		&item.PosterPath, &item.BackdropPath, &item.Overview, &item.VoteAverage, &item.Popularity, &item.Status, &kwJSON,
+		&enabled, &item.MetadataSource, &item.MetadataFetchedAt, &item.MetadataExpiresAt,
 		&item.CreatedAt, &item.UpdatedAt,
 	)
 	if err != nil {
@@ -1511,10 +1735,15 @@ func scanCatalogueItem(row rowScanner) (domain.CatalogueItem, error) {
 		item.ReleaseYear = &v
 	}
 	item.RequireDisambiguation = reqDisambig == 1
+	if disambigOverride.Valid {
+		v := disambigOverride.Int64 == 1
+		item.RequireDisambiguationOverride = &v
+	}
 	item.Enabled = enabled == 1
 	_ = json.Unmarshal([]byte(aliasesJSON), &item.Aliases)
 	_ = json.Unmarshal([]byte(excludeJSON), &item.ExcludeTerms)
 	_ = json.Unmarshal([]byte(extJSON), &item.ExternalIDs)
+	_ = json.Unmarshal([]byte(kwJSON), &item.ContextKeywords)
 	if item.Aliases == nil {
 		item.Aliases = []string{}
 	}
@@ -1524,7 +1753,25 @@ func scanCatalogueItem(row rowScanner) (domain.CatalogueItem, error) {
 	if item.ExternalIDs == nil {
 		item.ExternalIDs = map[string]string{}
 	}
+	if item.ContextKeywords == nil {
+		item.ContextKeywords = []string{}
+	}
 	return item, nil
+}
+
+func resolveTraceJSON(c *domain.CandidateAssociation) string {
+	if c == nil {
+		return "{}"
+	}
+	if strings.TrimSpace(c.MatchTraceJSON) != "" {
+		return c.MatchTraceJSON
+	}
+	if c.MatchTrace != nil {
+		if b, err := json.Marshal(c.MatchTrace); err == nil {
+			return string(b)
+		}
+	}
+	return "{}"
 }
 
 func nowUTC() string {
@@ -1533,23 +1780,23 @@ func nowUTC() string {
 
 // IsCandidateSubmitBlocked reports whether a candidate is locked or remotely disabled and must not be retried.
 func (s *Store) IsCandidateSubmitBlocked(ctx context.Context, candidateID int64) (bool, error) {
-	var locked, disabled int
+	var locked, corrected, disabled int
 	err := s.db.QueryRowContext(ctx,
-		`SELECT human_override_locked, remote_resource_disabled FROM candidate_associations WHERE id = ?`,
+		`SELECT human_override_locked, human_corrected, remote_resource_disabled FROM candidate_associations WHERE id = ?`,
 		candidateID,
-	).Scan(&locked, &disabled)
+	).Scan(&locked, &corrected, &disabled)
 	if errors.Is(err, sql.ErrNoRows) {
 		return true, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	return locked == 1 || disabled == 1, nil
+	return locked == 1 || corrected == 1 || disabled == 1, nil
 }
 
-// ListLockedResourceIDs returns the set of resource IDs that have at least one human-locked candidate.
+// ListLockedResourceIDs returns the set of resource IDs that have at least one human-locked or human-corrected candidate.
 func (s *Store) ListLockedResourceIDs(ctx context.Context) (map[int64]bool, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT resource_id FROM candidate_associations WHERE human_override_locked = 1`)
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT resource_id FROM candidate_associations WHERE human_override_locked = 1 OR human_corrected = 1`)
 	if err != nil {
 		return nil, err
 	}

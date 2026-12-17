@@ -249,6 +249,17 @@ type ytVideosResp struct {
 			Description      string `json:"description"`
 			DefaultAudioLang string `json:"defaultAudioLanguage"`
 			DefaultLanguage  string `json:"defaultLanguage"`
+			Thumbnails       struct {
+				High struct {
+					URL string `json:"url"`
+				} `json:"high"`
+				Medium struct {
+					URL string `json:"url"`
+				} `json:"medium"`
+				Default struct {
+					URL string `json:"url"`
+				} `json:"default"`
+			} `json:"thumbnails"`
 		} `json:"snippet"`
 		ContentDetails struct {
 			Duration string `json:"duration"`
@@ -431,6 +442,11 @@ func (y *YouTubeClient) fetchAndStoreVideos(ctx context.Context, videoIDs []stri
 			if len(excerpt) > 400 {
 				excerpt = excerpt[:400]
 			}
+			thumbURL := firstHTTPS(
+				item.Snippet.Thumbnails.High.URL,
+				item.Snippet.Thumbnails.Medium.URL,
+				item.Snippet.Thumbnails.Default.URL,
+			)
 			res := domain.DiscoveredResource{
 				Provider:            canon.Provider,
 				ProviderItemID:      canon.ProviderItemID,
@@ -448,6 +464,7 @@ func (y *YouTubeClient) fetchAndStoreVideos(ctx context.Context, videoIDs []stri
 				Language:            lang,
 				PublishedAt:         item.Snippet.PublishedAt,
 				DurationSeconds:     durPtr,
+				ThumbnailURL:        thumbURL,
 				IsShort:             isShort,
 				RawMetadataJSON:     "{}",
 				MetadataFetchedAt:   nowISO,
@@ -550,4 +567,14 @@ func ParseISO8601Duration(raw string) (int, bool) {
 		total += s
 	}
 	return total, true
+}
+
+func firstHTTPS(urls ...string) string {
+	for _, u := range urls {
+		trimmed := strings.TrimSpace(u)
+		if strings.HasPrefix(trimmed, "https://") {
+			return trimmed
+		}
+	}
+	return ""
 }

@@ -7,23 +7,48 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/applifted/extrasdb-indexer/internal/domain"
 )
 
-// Result holds the deterministic 10-stage matching outcome for one discovered resource.
+// MatchVersion is the current matching engine version.
+const MatchVersion = domain.MatchVersion
+
+// SecondaryMatch records an additional matched work when Outcome == MatchOutcomeMulti.
+type SecondaryMatch struct {
+	CatalogueItemID  int64
+	WorkKind         domain.MediaKind
+	PrimaryTarget    domain.TargetSpec
+	MediaConfidence  float64
+	TargetConfidence float64
+}
+
+// Result holds the deterministic matching outcome, calibrated per-dimension confidences,
+// and structured explainable trace for one discovered resource.
 type Result struct {
-	Matched             bool
-	CatalogueItemID     int64
-	WorkKind            domain.MediaKind
-	PrimaryTarget       domain.TargetSpec
-	ExtraTargets        []domain.TargetSpec
-	MediaConfidence     float64
-	TargetConfidence    float64
-	CompositeConfidence float64
-	Ambiguous           bool
-	NegativeReason      string
-	Evidence            []domain.MatchSignal
+	Matched              bool
+	Outcome              domain.MatchOutcome
+	MatchVersion         int
+	CatalogueItemID      int64
+	WorkKind             domain.MediaKind
+	PrimaryTarget        domain.TargetSpec
+	ExtraTargets         []domain.TargetSpec
+	SecondaryMatches     []SecondaryMatch
+	MediaConfidence      float64
+	TargetConfidence     float64
+	CoordinateConfidence float64
+	CompositeConfidence  float64
+	Ambiguous            bool
+	NegativeReason       string
+	DecisionReason       string
+	ScoreDifference      float64
+	Evidence             []domain.MatchSignal
+	PositiveEvidence     []domain.MatchSignal
+	NegativeEvidence     []domain.MatchSignal
+	AmbiguityPenalties   []domain.MatchSignal
+	CompetingCandidates  []domain.CandidateScoreSummary
+	Trace                domain.MatchTrace
 }
 
 // Engine executes deterministic 10-stage matching backed by an inverted TitleIndex.
@@ -48,7 +73,10 @@ type scoredCandidate struct {
 	baseScore      float64
 	matchedVariant *nameVariant
 	matchPos       int // first token index of matched variant in normalized title
+	matchEnd       int // exclusive token index of matched variant in normalized title
+	matchSeg       int // segment index in SyntaxDoc
 	hasShowCue     bool
+	stylizedCaps   bool
 	signals        []domain.MatchSignal
 }
 
@@ -108,7 +136,7 @@ var curatedWorkCues = map[string]workCueTable{
 		},
 		officialNet: []string{"prime video", "amazon prime video"},
 		collisionTerms: []string{
-			"fallout 3", "fallout 4", "fallout 76", "fallout new vegas", "new vegas",
+			"fallout 3", "fallout 4", "fallout 76", "fallout new vegas",
 			"fallout london", "mission impossible fallout", "nuclear fallout",
 			"economic fallout", "political fallout", "radioactive fallout",
 		},
@@ -267,66 +295,78 @@ var (
 	reRoundupTop = regexp.MustCompile(`\btop\s+\d+\s+(?:best\s+|worst\s+|greatest\s+|scariest\s+)?(?:tv\s+)?(?:shows|series|movies|films)\b`)
 )
 
-// Match evaluates res deterministically across all 10 stages using the inverted TitleIndex.
+// Match evaluates res deterministically across all Matching v2 stages using the inverted TitleIndex,
+// lexical ambiguity detection, original-case syntax analysis, and calibrated per-dimension scoring.
 func (e *Engine) Match(res domain.DiscoveredResource) Result {
 	normTitle := NormalizeText(res.Title, true)
 	splitTitle := NormalizeText(res.Title, false)
 	if normTitle == "" {
-		return Result{
+		return finalizeResult(Result{
 			Matched:        false,
+			Outcome:        domain.MatchOutcomeNone,
 			NegativeReason: "empty resource title",
-		}
+			DecisionReason: "empty resource title",
+		})
 	}
 
 	// Stage 10 pre-check: Reactions & watch-along content.
 	if isReactionVideo(normTitle) {
-		return Result{
+		return finalizeResult(Result{
 			Matched:        false,
+			Outcome:        domain.MatchOutcomeNone,
 			NegativeReason: "reaction/watch-along content",
+			DecisionReason: "reaction/watch-along content",
 			Evidence: []domain.MatchSignal{
 				{Stage: "negative", Text: "reaction/watch-along content detected", Weight: -1.0},
 			},
-		}
+		})
 	}
 
 	// Stage 10 pre-check: Multi-show roundups ("Top 10 TV Shows", "Best Shows", "Every Show Ranked").
 	if reason, isRoundup := detectMultiShowRoundup(normTitle); isRoundup {
-		return Result{
+		return finalizeResult(Result{
 			Matched:        false,
+			Outcome:        domain.MatchOutcomeMulti,
 			Ambiguous:      true,
 			NegativeReason: reason,
+			DecisionReason: reason,
 			Evidence: []domain.MatchSignal{
 				{Stage: "negative", Text: reason, Weight: -1.0},
 			},
-		}
-	}
-
-	// Stage 10 pre-check: Video game content cues.
-	if reason, isGame := detectVideoGameContent(normTitle); isGame {
-		return Result{
-			Matched:        false,
-			NegativeReason: reason,
-			Evidence: []domain.MatchSignal{
-				{Stage: "negative", Text: reason, Weight: -1.0},
-			},
-		}
+		})
 	}
 
 	titleTokens := strings.Fields(normTitle)
 	splitTokens := strings.Fields(splitTitle)
 	rawTokens := RawTokensPreserveCase(res.Title)
+	syntaxDoc := AnalyzeSyntax(res.Title)
+
+	// Stage 4: Pre-extract episode/season coordinates once from title.
+	coord := extractCoord(res.Title)
+
+	// Stage 10 pre-check: Video game content cues (aware of TV season/episode coordinates or official TV cues on franchise titles).
+	if reason, isGame := detectVideoGameContent(res, normTitle, coord); isGame {
+		return finalizeResult(Result{
+			Matched:        false,
+			Outcome:        domain.MatchOutcomeNone,
+			NegativeReason: reason,
+			DecisionReason: reason,
+			Evidence: []domain.MatchSignal{
+				{Stage: "negative", Text: reason, Weight: -1.0},
+			},
+		})
+	}
 
 	// Stage 3: Inverted TitleIndex lookup (never linearly scans all works).
 	candIndices := e.index.LookupCandidates(titleTokens, splitTokens, res.SeedCatalogueItemID)
 	if len(candIndices) == 0 {
-		return Result{
+		return finalizeResult(Result{
 			Matched:        false,
+			Outcome:        domain.MatchOutcomeNone,
 			NegativeReason: "no matching catalogue work found",
-		}
+			DecisionReason: "no matching catalogue work found",
+		})
 	}
-
-	// Stage 4: Pre-extract episode/season coordinates once from title.
-	coord := extractCoord(res.Title)
 
 	normDesc := NormalizeText(res.DescriptionExcerpt, true)
 	splitDesc := NormalizeText(res.DescriptionExcerpt, false)
@@ -336,12 +376,14 @@ func (e *Engine) Match(res domain.DiscoveredResource) Result {
 	var surviving []scoredCandidate
 	var rejectedReasons []string
 	var rejectedSignals []domain.MatchSignal
+	var rejectedSummaries []domain.CandidateScoreSummary
+	var ambRejectedSummaries []domain.CandidateScoreSummary
 	sawAmbiguousReject := false
 
 	for _, wIdx := range candIndices {
 		w := &e.works[wIdx]
 		cand, rejReason, isAmb := e.evaluateCandidate(
-			wIdx, w, res, normTitle, splitTitle, titleTokens, rawTokens,
+			wIdx, w, res, normTitle, splitTitle, titleTokens, rawTokens, syntaxDoc,
 			normDesc, splitDesc, coord, cRule, hasCreatorRule,
 		)
 		if rejReason != "" {
@@ -351,8 +393,18 @@ func (e *Engine) Match(res domain.DiscoveredResource) Result {
 				Text:   fmt.Sprintf("%s: %s", w.data.Item.Title, rejReason),
 				Weight: -0.8,
 			})
+			sum := domain.CandidateScoreSummary{
+				CatalogueItemID: w.data.Item.ID,
+				ExternalID:      w.data.Item.ExternalID,
+				Title:           w.data.Item.DisplayName,
+				Score:           0,
+				RequireDisambig: w.data.Item.RequireDisambiguation,
+				DecisionNote:    rejReason,
+			}
+			rejectedSummaries = append(rejectedSummaries, sum)
 			if isAmb {
 				sawAmbiguousReject = true
+				ambRejectedSummaries = append(ambRejectedSummaries, sum)
 			}
 			continue
 		}
@@ -361,27 +413,48 @@ func (e *Engine) Match(res domain.DiscoveredResource) Result {
 		}
 	}
 
+	// Span subsumption across surviving catalogue candidates (e.g. "House" inside "House of the Dragon").
+	if len(surviving) >= 2 {
+		surviving = subsumeOverlappingSpans(surviving, titleTokens, &rejectedSignals)
+	}
+
 	if len(surviving) == 0 {
 		reason := "no candidate passed matching and negative checks"
 		if len(rejectedReasons) > 0 {
 			reason = rejectedReasons[0]
 		}
-		return Result{
-			Matched:        false,
-			Ambiguous:      sawAmbiguousReject,
-			NegativeReason: reason,
-			Evidence:       rejectedSignals,
+		outcome := domain.MatchOutcomeNone
+		compCands := rejectedSummaries
+		if sawAmbiguousReject {
+			outcome = domain.MatchOutcomeAmbiguous
+			compCands = ambRejectedSummaries
 		}
+		return finalizeResult(Result{
+			Matched:             false,
+			Outcome:             outcome,
+			Ambiguous:           sawAmbiguousReject,
+			NegativeReason:      reason,
+			DecisionReason:      reason,
+			Evidence:            rejectedSignals,
+			CompetingCandidates: compCands,
+		})
 	}
 
-	// Stage 10: Cross-franchise and multi-candidate collision resolution.
+	// Stage 10: Cross-franchise and multi-candidate collision resolution across all surviving candidates.
 	if len(surviving) >= 2 {
 		if ambResult, handled := resolveMultiCandidateCollisions(res.Title, normTitle, coord, surviving); handled {
-			return ambResult
+			return finalizeResult(ambResult)
 		}
 	}
 
 	sortCandidates(surviving)
+	competingSummaries := buildCandidateSummaries(surviving)
+	scoreDiff := 1.0
+	if len(surviving) >= 2 {
+		scoreDiff = round4(clamp01(surviving[0].score) - clamp01(surviving[1].score))
+	} else {
+		scoreDiff = round4(clamp01(surviving[0].score))
+	}
 
 	best := surviving[0]
 	if len(surviving) >= 2 {
@@ -395,12 +468,16 @@ func (e *Engine) Match(res domain.DiscoveredResource) Result {
 			)
 			sigs := append([]domain.MatchSignal{}, best.signals...)
 			sigs = append(sigs, domain.MatchSignal{Stage: "negative", Text: reason, Weight: -0.5})
-			return Result{
-				Matched:        false,
-				Ambiguous:      true,
-				NegativeReason: reason,
-				Evidence:       sigs,
-			}
+			return finalizeResult(Result{
+				Matched:             false,
+				Outcome:             domain.MatchOutcomeAmbiguous,
+				Ambiguous:           true,
+				NegativeReason:      reason,
+				DecisionReason:      reason,
+				ScoreDifference:     round4(margin),
+				CompetingCandidates: competingSummaries,
+				Evidence:            sigs,
+			})
 		}
 	}
 
@@ -408,12 +485,20 @@ func (e *Engine) Match(res domain.DiscoveredResource) Result {
 		reason := fmt.Sprintf("weak match confidence (%.2f) for %q", best.score, best.work.data.Item.Title)
 		sigs := append([]domain.MatchSignal{}, best.signals...)
 		sigs = append(sigs, domain.MatchSignal{Stage: "negative", Text: reason, Weight: -0.4})
-		return Result{
-			Matched:        false,
-			Ambiguous:      best.work.data.Item.RequireDisambiguation,
-			NegativeReason: reason,
-			Evidence:       sigs,
+		outcome := domain.MatchOutcomeNone
+		if best.work.data.Item.RequireDisambiguation {
+			outcome = domain.MatchOutcomeAmbiguous
 		}
+		return finalizeResult(Result{
+			Matched:             false,
+			Outcome:             outcome,
+			Ambiguous:           best.work.data.Item.RequireDisambiguation,
+			NegativeReason:      reason,
+			DecisionReason:      reason,
+			ScoreDifference:     scoreDiff,
+			CompetingCandidates: competingSummaries,
+			Evidence:            sigs,
+		})
 	}
 
 	// Stages 4, 5, 8: Resolve target coordinate & validate air dates.
@@ -422,12 +507,20 @@ func (e *Engine) Match(res domain.DiscoveredResource) Result {
 	allSignals = append(allSignals, targetRes.signals...)
 
 	if targetRes.rejected {
-		return Result{
-			Matched:        false,
-			Ambiguous:      targetRes.ambiguous,
-			NegativeReason: targetRes.reason,
-			Evidence:       allSignals,
+		outcome := domain.MatchOutcomeNone
+		if targetRes.ambiguous {
+			outcome = domain.MatchOutcomeAmbiguous
 		}
+		return finalizeResult(Result{
+			Matched:             false,
+			Outcome:             outcome,
+			Ambiguous:           targetRes.ambiguous,
+			NegativeReason:      targetRes.reason,
+			DecisionReason:      targetRes.reason,
+			ScoreDifference:     scoreDiff,
+			CompetingCandidates: competingSummaries,
+			Evidence:            allSignals,
+		})
 	}
 
 	mediaConf := round4(clamp01(best.score))
@@ -439,17 +532,22 @@ func (e *Engine) Match(res domain.DiscoveredResource) Result {
 		kind = domain.MediaKindTV
 	}
 
-	return Result{
-		Matched:             true,
-		CatalogueItemID:     best.work.data.Item.ID,
-		WorkKind:            kind,
-		PrimaryTarget:       targetRes.primary,
-		ExtraTargets:        targetRes.extras,
-		MediaConfidence:     mediaConf,
-		TargetConfidence:    targetConf,
-		CompositeConfidence: composite,
-		Evidence:            allSignals,
-	}
+	return finalizeResult(Result{
+		Matched:              true,
+		Outcome:              domain.MatchOutcomeSingle,
+		CatalogueItemID:      best.work.data.Item.ID,
+		WorkKind:             kind,
+		PrimaryTarget:        targetRes.primary,
+		ExtraTargets:         targetRes.extras,
+		MediaConfidence:      mediaConf,
+		TargetConfidence:     targetConf,
+		CoordinateConfidence: targetConf,
+		CompositeConfidence:  composite,
+		DecisionReason:       fmt.Sprintf("matched %q (%s) with media=%.2f target=%.2f", best.work.data.Item.DisplayName, targetRes.primary.Scope, mediaConf, targetConf),
+		ScoreDifference:      scoreDiff,
+		CompetingCandidates:  competingSummaries,
+		Evidence:             allSignals,
+	})
 }
 
 func (e *Engine) evaluateCandidate(
@@ -458,6 +556,7 @@ func (e *Engine) evaluateCandidate(
 	res domain.DiscoveredResource,
 	normTitle, splitTitle string,
 	titleTokens, rawTokens []string,
+	syntaxDoc SyntaxDoc,
 	normDesc, splitDesc string,
 	coord parsedCoord,
 	cRule creatorRule,
@@ -475,6 +574,10 @@ func (e *Engine) evaluateCandidate(
 		}
 	}
 	for _, ex := range w.excludeNorms {
+		// Allow "fallout new vegas" ONLY when anchored to Fallout TV context without gameplay/mod words.
+		if ex == "fallout new vegas" && allowFalloutNewVegasTV(res, normTitle, coord) {
+			continue
+		}
 		if ContainsPhrase(normTitle, ex) || ContainsPhrase(splitTitle, ex) {
 			return scoredCandidate{}, fmt.Sprintf("excluded term matched: %q", ex), false
 		}
@@ -487,6 +590,9 @@ func (e *Engine) evaluateCandidate(
 	if cues, ok := curatedWorkCues[w.normTitle]; ok {
 		for _, col := range cues.collisionTerms {
 			if _, isOwnName := w.allNameNorms[col]; isOwnName {
+				continue
+			}
+			if col == "fallout new vegas" && allowFalloutNewVegasTV(res, normTitle, coord) {
 				continue
 			}
 			if ContainsPhrase(normTitle, col) || ContainsPhrase(splitTitle, col) {
@@ -509,14 +615,15 @@ func (e *Engine) evaluateCandidate(
 	}
 
 	// 3. Match work title / alias / acronym / bounded fuzzy similarity (Stage 3 & Stage 6).
-	baseScore, bestVar, matchPos, varSignal := scoreVariants(w, normTitle, splitTitle, titleTokens, rawTokens, normDesc)
+	baseScore, bestVar, matchPos, matchEnd, varSignal := scoreVariants(w, normTitle, splitTitle, titleTokens, rawTokens, normDesc)
 	if baseScore == 0 {
-		// Check SeedCatalogueItemID + strong episode title fallback.
+		// Check SeedCatalogueItemID + non-generic distinctive episode title fallback.
 		if res.SeedCatalogueItemID != nil && *res.SeedCatalogueItemID == item.ID {
 			epMatch := matchEpisodeTitle(res.Title, w, 0)
-			if epMatch.confidence >= 0.94 {
+			if epMatch.confidence >= 0.94 && !epMatch.isGenericSingle {
 				baseScore = 0.86
 				matchPos = 0
+				matchEnd = 1
 				sigs = append(sigs, domain.MatchSignal{
 					Stage:  "index",
 					Text:   fmt.Sprintf("seed work corroborated by episode title %q", epMatch.entry.rec.Title),
@@ -529,6 +636,11 @@ func (e *Engine) evaluateCandidate(
 		}
 	} else {
 		sigs = append(sigs, varSignal)
+	}
+
+	matchSeg := 0
+	if matchPos >= 0 && matchPos < len(syntaxDoc.Tokens) {
+		matchSeg = syntaxDoc.Tokens[matchPos].SegmentIndex
 	}
 
 	score := baseScore
@@ -562,12 +674,40 @@ func (e *Engine) evaluateCandidate(
 		})
 	}
 
-	// 5. RequireDisambiguation & Show Cue Verification (Stage 7).
-	var hasShowCue bool
+	// 5. Collect Show Cues & Episode Title match before syntactic evaluation so valid cues aren't penalized.
+	pubDate, hasPubDate := parseDate(res.PublishedAt)
+	epRes := matchEpisodeTitle(res.Title, w, 0)
+	hasShowCue, cueSigs := collectShowCues(w, normTitle, normDesc, rawTokens, coord, yearConfirmed, bestVar, cRule, hasCreatorRule, epRes, pubDate, hasPubDate)
 	if item.RequireDisambiguation {
-		var cueSigs []domain.MatchSignal
-		hasShowCue, cueSigs = collectShowCues(w, normTitle, normDesc, rawTokens, coord, yearConfirmed, bestVar, cRule, hasCreatorRule)
 		sigs = append(sigs, cueSigs...)
+	}
+
+	// Compute TMDB API video seed provenance early so syntactic span subsumption does not
+	// discard a non-function-word work's own TMDB API association when unpenalized.
+	isTMDBSeed := res.SeedCatalogueItemID != nil && *res.SeedCatalogueItemID == item.ID &&
+		res.SourceKind == "api" && strings.HasPrefix(res.SourceRef, "tmdb:")
+
+	// 6. Original-Case Syntactic & Longer-Span Subsumption Analysis (Matching v2).
+	syn := evaluateCandidateSyntax(syntaxDoc, matchPos, matchEnd, w, coord, epRes, hasShowCue, isTMDBSeed)
+	for _, sSig := range syn.Signals {
+		sigs = append(sigs, domain.MatchSignal{Stage: sSig.Stage, Text: sSig.Text, Weight: sSig.Weight})
+	}
+	if syn.Disqualified {
+		return scoredCandidate{}, syn.DisqualifyReason, false
+	}
+	score += syn.Delta
+
+	// TMDB API video seed provenance (e.g. "FROM — Season 1 - Overview", "Fallout — Season Two - New Vegas Featurette",
+	// or unpenalized title mentions on the work's own TMDB feed) corroborates the candidate cleanly.
+	if isTMDBSeed && (matchPos == 0 || syn.PositiveFraming || syn.StylizedAllCaps || (!w.ambiguity.IsFunctionWord && syn.Delta >= 0)) {
+		if !hasShowCue && item.RequireDisambiguation {
+			hasShowCue = true
+			sigs = append(sigs, domain.MatchSignal{
+				Stage:  "disambiguation",
+				Text:   "TMDB video seed provenance corroborates framed title",
+				Weight: 0.06,
+			})
+		}
 	}
 
 	hasExtrasCue := hasExtrasKeyword(normTitle)
@@ -579,16 +719,32 @@ func (e *Engine) evaluateCandidate(
 			Weight: 0.03,
 		})
 	}
+
+	// Check if match sits cleanly in segment 0 or at the start of a delimited segment immediately before coord/extras.
+	inAnchoredSeg := matchSeg == 0 || (matchPos > 0 && matchPos < len(syntaxDoc.Tokens) && syntaxDoc.Tokens[matchPos].DelimBefore && (coord.kind == coordNone || (coord.tokenIndex >= matchEnd && coord.tokenIndex <= matchEnd+2)))
+
 	if item.RequireDisambiguation {
-		if !hasShowCue && coord.kind == coordNone && !hasExtrasCue {
+		if !hasShowCue && !syn.StylizedAllCaps && coord.kind == coordNone && !hasExtrasCue {
 			return scoredCandidate{}, fmt.Sprintf("bare ambiguous title %q lacks disambiguation signals", item.Title), true
 		}
 		if !hasShowCue {
-			firstSegNorm := primaryTitleSegment(res.Title)
-			inPrimarySeg := bestVar != nil && ContainsPhrase(firstSegNorm, bestVar.norm)
-			if coord.kind != coordNone && matchPos <= coord.tokenIndex && inPrimarySeg {
-				// Moderate TV coordinate cue only (e.g., "The Office Season 1" could still be UK).
-				maxCap := 0.91
+			if w.ambiguity.Tier >= AmbiguityExtreme {
+				// Extreme function words (e.g. "From", "You") without a known show cue
+				// only survive if strictly framed at start of title before a coordinate/delimiter.
+				if !(matchPos == 0 && (syn.PositiveFraming || (coord.kind != coordNone && coord.tokenIndex <= matchEnd+1))) {
+					return scoredCandidate{}, fmt.Sprintf("highly ambiguous function-word title %q lacks framing or show cues", item.Title), false
+				}
+				if !syn.StylizedAllCaps && score > 0.84 {
+					score = 0.84
+					sigs = append(sigs, domain.MatchSignal{
+						Stage:  "disambiguation",
+						Text:   "function-word title without show/casing cue capped in manual review",
+						Weight: -0.10,
+					})
+				}
+			} else if coord.kind != coordNone && matchPos <= coord.tokenIndex && inAnchoredSeg {
+				// Moderate TV coordinate cue only (e.g., "Dark Season 2 Ending Explained", "Silo Season 2 Explained").
+				maxCap := 0.90
 				if w.normTitle == "the office" && len(coord.seasons) == 1 && coord.seasons[0] <= 2 {
 					maxCap = 0.86
 				}
@@ -600,7 +756,7 @@ func (e *Engine) evaluateCandidate(
 					Text:   "TV coordinate present without unique show/year/network cue",
 					Weight: 0.02,
 				})
-			} else if coord.kind != coordNone && (matchPos > coord.tokenIndex || !inPrimarySeg) {
+			} else if coord.kind != coordNone && (matchPos > coord.tokenIndex || !inAnchoredSeg) {
 				// Appears late/after coordinate without show cue (likely ordinary noun inside another show's title).
 				if score > 0.65 {
 					score = 0.65
@@ -626,7 +782,8 @@ func (e *Engine) evaluateCandidate(
 		}
 	}
 
-	// 6. Creator-Specific Patterns (Stage 9).
+	// 7. Creator-Specific Patterns (Stage 9).
+	// Note: generic verified channels do NOT rescue an uncued RequireDisambiguation candidate above caps!
 	if hasCreatorRule {
 		creatorBoost := cRule.boost
 		if res.ChannelVerified {
@@ -649,7 +806,7 @@ func (e *Engine) evaluateCandidate(
 				Text:   fmt.Sprintf("official channel alignment: %s (verified=%v)", cRule.displayName, res.ChannelVerified),
 				Weight: creatorBoost + 0.02,
 			})
-		} else {
+		} else if !item.RequireDisambiguation || hasShowCue {
 			score += creatorBoost
 			sigs = append(sigs, domain.MatchSignal{
 				Stage:  "creator",
@@ -657,12 +814,12 @@ func (e *Engine) evaluateCandidate(
 				Weight: creatorBoost,
 			})
 		}
-	} else if res.ChannelVerified {
+	} else if res.ChannelVerified && (!item.RequireDisambiguation || hasShowCue) {
 		score += 0.01
 		sigs = append(sigs, domain.MatchSignal{Stage: "creator", Text: "verified channel", Weight: 0.01})
 	}
 
-	// 7. Movie vs TV coordinate sanity.
+	// 8. Movie vs TV coordinate sanity.
 	if item.Kind == domain.MediaKindMovie && (coord.kind == coordSxE || coord.kind == coordSeasonOnly || coord.kind == coordMultiSeason || coord.kind == coordSeasonFinale) {
 		score -= 0.15
 		sigs = append(sigs, domain.MatchSignal{
@@ -672,8 +829,8 @@ func (e *Engine) evaluateCandidate(
 		})
 	}
 
-	// 8. SeedCatalogueItemID minor corroboration (never forces an unmatched work).
-	if res.SeedCatalogueItemID != nil && *res.SeedCatalogueItemID == item.ID {
+	// 9. SeedCatalogueItemID minor corroboration (never rescues ambiguous uncued words).
+	if res.SeedCatalogueItemID != nil && *res.SeedCatalogueItemID == item.ID && (!item.RequireDisambiguation || hasShowCue) {
 		score += 0.02
 		sigs = append(sigs, domain.MatchSignal{Stage: "index", Text: "seed_catalogue_item_id corroborated", Weight: 0.02})
 	}
@@ -685,7 +842,10 @@ func (e *Engine) evaluateCandidate(
 		baseScore:      baseScore,
 		matchedVariant: bestVar,
 		matchPos:       matchPos,
+		matchEnd:       matchEnd,
+		matchSeg:       matchSeg,
 		hasShowCue:     hasShowCue,
+		stylizedCaps:   syn.StylizedAllCaps,
 		signals:        sigs,
 	}, "", false
 }
@@ -695,13 +855,14 @@ func scoreVariants(
 	normTitle, splitTitle string,
 	titleTokens, rawTokens []string,
 	normDesc string,
-) (float64, *nameVariant, int, domain.MatchSignal) {
+) (float64, *nameVariant, int, int, domain.MatchSignal) {
 	splitTokens := strings.Fields(splitTitle)
 	contentTitleTokens := ContentTokens(titleTokens)
 
 	bestScore := 0.0
 	var bestVar *nameVariant
 	bestPos := 9999
+	bestEnd := 9999
 	var bestSig domain.MatchSignal
 
 	for i := range w.variants {
@@ -733,6 +894,7 @@ func scoreVariants(
 				bestScore = sc
 				bestVar = v
 				bestPos = pos
+				bestEnd = pos + len(v.tokens)
 				bestSig = domain.MatchSignal{
 					Stage:  "index",
 					Text:   fmt.Sprintf("matched acronym %q", v.raw),
@@ -756,6 +918,7 @@ func scoreVariants(
 				bestScore = sc
 				bestVar = v
 				bestPos = pos
+				bestEnd = pos + len(v.tokens)
 				bestSig = domain.MatchSignal{
 					Stage:  "index",
 					Text:   fmt.Sprintf("exact title/alias match %q", v.raw),
@@ -773,6 +936,13 @@ func scoreVariants(
 				bestScore = sc
 				bestVar = v
 				bestPos = pos
+				if bestPos >= len(titleTokens) {
+					bestPos = 0
+				}
+				bestEnd = bestPos + len(v.tokens)
+				if bestEnd > len(titleTokens) {
+					bestEnd = len(titleTokens)
+				}
 				bestSig = domain.MatchSignal{
 					Stage:  "index",
 					Text:   fmt.Sprintf("split-apostrophe match %q", v.raw),
@@ -787,9 +957,11 @@ func scoreVariants(
 			if pos := containsTokenSlice(contentTitleTokens, v.contentTokens); pos >= 0 {
 				sc := 0.90
 				if sc > bestScore {
+					startIdx, endIdx := locateContentSpan(titleTokens, v.contentTokens)
 					bestScore = sc
 					bestVar = v
-					bestPos = pos
+					bestPos = startIdx
+					bestEnd = endIdx
 					bestSig = domain.MatchSignal{
 						Stage:  "normalize",
 						Text:   fmt.Sprintf("content-token match %q", v.raw),
@@ -802,12 +974,13 @@ func scoreVariants(
 	}
 
 	if bestScore > 0 {
-		return bestScore, bestVar, bestPos, bestSig
+		return bestScore, bestVar, bestPos, bestEnd, bestSig
 	}
 
 	// Stage 6: Bounded fuzzy similarity fallback when no exact match succeeded.
-	if w.data.Item.RequireDisambiguation && w.isSingleWord {
-		return 0, nil, 9999, domain.MatchSignal{}
+	// Strictly forbid fuzzy matching on single short/common words or plural/singular inflections.
+	if w.data.Item.RequireDisambiguation && (w.isSingleWord || w.ambiguity.IsDetPlusCommonNoun) {
+		return 0, nil, 9999, 9999, domain.MatchSignal{}
 	}
 
 	for i := range w.variants {
@@ -817,11 +990,14 @@ func scoreVariants(
 		}
 		if len(v.tokens) == 1 {
 			target := v.norm
-			if len([]rune(target)) < 6 {
+			if len([]rune(target)) < 7 || isCommonDictionaryWord(target) {
 				continue
 			}
 			for pos, tok := range titleTokens {
-				if len([]rune(tok)) < 5 {
+				if len([]rune(tok)) < 6 || isCommonDictionaryWord(tok) {
+					continue
+				}
+				if isInflectionOnlyDiff(tok, target) {
 					continue
 				}
 				sim := LevenshteinSimilarity(tok, target)
@@ -831,6 +1007,7 @@ func scoreVariants(
 						bestScore = sc
 						bestVar = v
 						bestPos = pos
+						bestEnd = pos + 1
 						bestSig = domain.MatchSignal{
 							Stage:  "fuzzy",
 							Text:   fmt.Sprintf("bounded fuzzy match %q ~= %q (%.2f)", tok, v.raw, sim),
@@ -864,6 +1041,7 @@ func scoreVariants(
 						bestScore = sc
 						bestVar = v
 						bestPos = pos
+						bestEnd = pos + winSize
 						bestSig = domain.MatchSignal{
 							Stage:  "fuzzy",
 							Text:   fmt.Sprintf("bounded fuzzy phrase match %q ~= %q (%.2f)", winStr, v.raw, sim),
@@ -875,7 +1053,39 @@ func scoreVariants(
 		}
 	}
 
-	return bestScore, bestVar, bestPos, bestSig
+	return bestScore, bestVar, bestPos, bestEnd, bestSig
+}
+
+func isInflectionOnlyDiff(a, b string) bool {
+	return a+"s" == b || b+"s" == a || a+"es" == b || b+"es" == a ||
+		(strings.HasSuffix(a, "y") && a[:len(a)-1]+"ies" == b) ||
+		(strings.HasSuffix(b, "y") && b[:len(b)-1]+"ies" == a)
+}
+
+func locateContentSpan(titleTokens, contentNeedles []string) (int, int) {
+	if len(contentNeedles) == 0 {
+		return 0, 0
+	}
+	first := contentNeedles[0]
+	last := contentNeedles[len(contentNeedles)-1]
+	start := -1
+	for i, t := range titleTokens {
+		if t == first {
+			start = i
+			break
+		}
+	}
+	if start < 0 {
+		return 0, len(titleTokens)
+	}
+	end := start + 1
+	for j := start; j < len(titleTokens); j++ {
+		if titleTokens[j] == last {
+			end = j + 1
+			break
+		}
+	}
+	return start, end
 }
 
 func hasAcronymCasing(rawTokens []string, acronymNorm string) bool {
@@ -897,11 +1107,9 @@ func hasAcronymCasing(rawTokens []string, acronymNorm string) bool {
 }
 
 func hasAcronymContext(w *workEntry, normTitle, normDesc string) bool {
-	if cues, ok := curatedWorkCues[w.normTitle]; ok {
-		for _, c := range cues.strongCues {
-			if ContainsPhrase(normTitle, c) || ContainsPhrase(normDesc, c) {
-				return true
-			}
+	for _, c := range w.cuePhrases {
+		if ContainsPhrase(normTitle, c) || ContainsPhrase(normDesc, c) {
+			return true
 		}
 	}
 	return false
@@ -946,6 +1154,11 @@ func evaluateReleaseYear(w *workEntry, normTitle, normDesc, publishedAt string, 
 		adjacentToTitle := false
 		prefix := strings.TrimSpace(normTitle[:loc[0]])
 		suffix := strings.TrimSpace(normTitle[loc[1]:])
+		if strings.HasSuffix(prefix, "awards") || strings.HasSuffix(prefix, "bafta") ||
+			strings.HasSuffix(prefix, "oscars") || strings.HasSuffix(prefix, "emmys") ||
+			strings.HasSuffix(prefix, "festival") || strings.HasSuffix(prefix, "comic con") {
+			continue
+		}
 		for normName := range w.allNameNorms {
 			if strings.HasSuffix(normName, " "+ryStr) {
 				continue
@@ -984,6 +1197,9 @@ func collectShowCues(
 	bestVar *nameVariant,
 	cRule creatorRule,
 	hasCreatorRule bool,
+	epRes episodeTitleMatch,
+	pubDate time.Time,
+	hasPubDate bool,
 ) (bool, []domain.MatchSignal) {
 	var sigs []domain.MatchSignal
 	strong := false
@@ -1010,35 +1226,24 @@ func collectShowCues(
 		}
 	}
 
-	if cues, ok := curatedWorkCues[w.normTitle]; ok {
-		for _, c := range cues.strongCues {
-			if c == "us" && !ContainsPhrase(normTitle, "us") && !ContainsPhrase(normDesc, "us") {
-				continue
-			}
-			// Require uppercase "US" in title when checking bare "us" so pronoun "us" doesn't disambiguate!
-			if c == "us" {
-				if !hasExactCaseToken(rawTokens, "US") && !ContainsPhrase(normTitle, "the office us") && !ContainsPhrase(normDesc, "the office us") {
-					continue
-				}
-			}
-			if ContainsPhrase(normTitle, c) || ContainsPhrase(normDesc, c) {
-				strong = true
-				sigs = append(sigs, domain.MatchSignal{
-					Stage:  "disambiguation",
-					Text:   fmt.Sprintf("show cue matched: %q", c),
-					Weight: 0.08,
-				})
-				break
-			}
+	// General catalogue metadata cues (TMDB overview, cast, creators, keywords, language, plus fallback).
+	for _, c := range w.cuePhrases {
+		if ContainsPhrase(normTitle, c) || ContainsPhrase(normDesc, c) {
+			strong = true
+			sigs = append(sigs, domain.MatchSignal{
+				Stage:  "disambiguation",
+				Text:   fmt.Sprintf("show cue matched: %q", c),
+				Weight: 0.08,
+			})
+			break
 		}
 	}
 
-	// Language/origin country fallback for generic catalogue works.
-	switch strings.ToLower(w.data.Item.OriginalLanguage) {
-	case "de":
-		if ContainsPhrase(normTitle, "german") || ContainsPhrase(normTitle, "deutsch") || ContainsPhrase(normDesc, "german") {
+	// Special US uppercase check for bare "US" (never match lowercase pronoun "us").
+	if w.normTitle == "the office" {
+		if hasExactCaseToken(rawTokens, "US") || ContainsPhrase(normTitle, "the office us") || ContainsPhrase(normDesc, "the office us") {
 			strong = true
-			sigs = append(sigs, domain.MatchSignal{Stage: "disambiguation", Text: "language cue: german", Weight: 0.08})
+			sigs = append(sigs, domain.MatchSignal{Stage: "disambiguation", Text: "show cue matched: \"US\"", Weight: 0.08})
 		}
 	}
 
@@ -1048,15 +1253,22 @@ func collectShowCues(
 		sigs = append(sigs, domain.MatchSignal{Stage: "disambiguation", Text: "season >= 3 uniquely identifies US series", Weight: 0.08})
 	}
 
-	// Unique episode title match also strongly confirms identity.
-	epRes := matchEpisodeTitle(normTitle, w, 0)
+	// Episode title match confirms identity ONLY if non-generic OR corroborated by air-date proximity!
 	if epRes.confidence >= 0.94 {
-		strong = true
-		sigs = append(sigs, domain.MatchSignal{
-			Stage:  "disambiguation",
-			Text:   fmt.Sprintf("episode title cue %q", epRes.entry.rec.Title),
-			Weight: 0.08,
-		})
+		if !epRes.isGenericSingle || episodeTitleAirDateCorroborated(epRes.entry, pubDate, hasPubDate) {
+			strong = true
+			sigs = append(sigs, domain.MatchSignal{
+				Stage:  "disambiguation",
+				Text:   fmt.Sprintf("episode title cue %q", epRes.entry.rec.Title),
+				Weight: 0.08,
+			})
+		} else {
+			sigs = append(sigs, domain.MatchSignal{
+				Stage:  "disambiguation",
+				Text:   fmt.Sprintf("generic 1-word episode title %q requires corroborating show/air-date cues", epRes.entry.rec.Title),
+				Weight: 0.0,
+			})
+		}
 	}
 
 	return strong, sigs
@@ -1077,6 +1289,7 @@ func hasExtrasKeyword(normTitle string) bool {
 		"bloopers", "deleted scenes", "behind the scenes", "featurette",
 		"interview", "making of", "theory", "theories", "video essay",
 		"trailer", "teaser", "analysis", "review",
+		"comparing", "comparison", "versus", "vs",
 	}
 	for _, kw := range extras {
 		if ContainsPhrase(normTitle, kw) {
@@ -1141,16 +1354,22 @@ func detectMultiShowRoundup(normTitle string) (string, bool) {
 	return "", false
 }
 
-func detectVideoGameContent(normTitle string) (string, bool) {
+func detectVideoGameContent(res domain.DiscoveredResource, normTitle string, coord parsedCoord) (string, bool) {
 	gamePhrases := []string{
 		"gameplay", "walkthrough", "playthrough", "lets play", "ps5", "ps4", "xbox",
 		"nintendo switch", "mod showcase", "speedrun", "full game", "cutscenes",
 		"remastered", "part ii gameplay", "fallout 3", "fallout 4", "fallout 76",
-		"new vegas", "fallout new vegas", "fallout london",
+		"fallout london",
 	}
 	for _, p := range gamePhrases {
 		if ContainsPhrase(normTitle, p) {
 			return fmt.Sprintf("video game content cue (%q)", p), true
+		}
+	}
+	// Reject "fallout new vegas" or bare "new vegas" ONLY when not confirmed as Fallout TV content.
+	if ContainsPhrase(normTitle, "fallout new vegas") || ContainsPhrase(normTitle, "new vegas") {
+		if !allowFalloutNewVegasTV(res, normTitle, coord) {
+			return "video game content cue (\"new vegas\")", true
 		}
 	}
 	for _, tok := range strings.Fields(normTitle) {
@@ -1164,6 +1383,38 @@ func detectVideoGameContent(normTitle string) (string, bool) {
 	return "", false
 }
 
+func allowFalloutNewVegasTV(res domain.DiscoveredResource, normTitle string, coord parsedCoord) bool {
+	if hasExplicitGameNounOrPlatform(normTitle) {
+		return false
+	}
+	if !ContainsPhrase(normTitle, "fallout") {
+		return false
+	}
+	if coord.kind != coordNone {
+		return true
+	}
+	normChannel := NormalizeText(res.ChannelTitle, true)
+	isOfficialFalloutChannel := res.ChannelVerified && (normChannel == "prime video" || normChannel == "amazon prime video" || normChannel == "official studio")
+	hasTVShowCue := ContainsPhrase(normTitle, "prime video") || ContainsPhrase(normTitle, "fallout tv") ||
+		ContainsPhrase(normTitle, "tv series") || ContainsPhrase(normTitle, "television series") ||
+		ContainsPhrase(normTitle, "amazon")
+	return isOfficialFalloutChannel && (hasTVShowCue || ContainsPhrase(normTitle, "featurette") || ContainsPhrase(normTitle, "behind the scenes"))
+}
+
+func hasExplicitGameNounOrPlatform(normTitle string) bool {
+	for _, p := range []string{"gameplay", "walkthrough", "playthrough", "lets play", "ps5", "ps4", "xbox", "nintendo switch", "mod showcase", "speedrun", "full game", "remastered"} {
+		if ContainsPhrase(normTitle, p) {
+			return true
+		}
+	}
+	for _, tok := range strings.Fields(normTitle) {
+		if tok == "mod" || tok == "mods" || tok == "modding" || tok == "pc" || tok == "rpg" {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *scoredCandidate) safeNorm() string {
 	if c != nil && c.matchedVariant != nil {
 		return c.matchedVariant.norm
@@ -1174,47 +1425,148 @@ func (c *scoredCandidate) safeNorm() string {
 	return ""
 }
 
-func resolveMultiCandidateCollisions(rawTitle, normTitle string, coord parsedCoord, candidates []scoredCandidate) (Result, bool) {
-	// Identify strong candidates (baseScore >= 0.84).
-	var strong []int
-	for i := range candidates {
-		if candidates[i].score >= 0.80 {
-			strong = append(strong, i)
+func subsumeOverlappingSpans(cands []scoredCandidate, titleTokens []string, rejectedSignals *[]domain.MatchSignal) []scoredCandidate {
+	keep := make([]bool, len(cands))
+	for i := range keep {
+		keep[i] = true
+	}
+	for i := range cands {
+		for j := range cands {
+			if i == j {
+				continue
+			}
+			a := &cands[i]
+			b := &cands[j]
+			lenA := a.matchEnd - a.matchPos
+			lenB := b.matchEnd - b.matchPos
+			if lenB <= lenA {
+				continue
+			}
+			if b.matchPos <= a.matchPos && a.matchEnd <= b.matchEnd {
+				// Confirm a does not appear in a separate non-overlapping span in titleTokens.
+				hasSeparate := false
+				if a.matchedVariant != nil && len(a.matchedVariant.tokens) > 0 {
+					for pos := 0; pos <= len(titleTokens)-len(a.matchedVariant.tokens); pos++ {
+						end := pos + len(a.matchedVariant.tokens)
+						if end <= b.matchPos || pos >= b.matchEnd {
+							if containsTokenSlice(titleTokens[pos:end], a.matchedVariant.tokens) == 0 {
+								hasSeparate = true
+								break
+							}
+						}
+					}
+				}
+				if !hasSeparate {
+					keep[i] = false
+					*rejectedSignals = append(*rejectedSignals, domain.MatchSignal{
+						Stage:  "syntax",
+						Text:   fmt.Sprintf("%s: span subsumed by longer catalogue title %q", a.work.data.Item.Title, b.work.data.Item.Title),
+						Weight: -0.75,
+					})
+					break
+				}
+			}
 		}
 	}
-	if len(strong) < 2 {
-		return Result{}, false
+	out := make([]scoredCandidate, 0, len(cands))
+	for i, c := range cands {
+		if keep[i] {
+			out = append(out, c)
+		}
 	}
+	return out
+}
 
+func resolveMultiCandidateCollisions(rawTitle, normTitle string, coord parsedCoord, candidates []scoredCandidate) (Result, bool) {
 	sortCandidates(candidates)
-	a := &candidates[0]
-	b := &candidates[1]
-	if a.score < 0.80 || b.score < 0.80 {
+	var strongIndices []int
+	for i := range candidates {
+		if candidates[i].score >= 0.72 {
+			strongIndices = append(strongIndices, i)
+		}
+	}
+	if len(strongIndices) < 2 {
 		return Result{}, false
 	}
 
-	// Check symmetric comparison / conjunction ("Show A vs Show B", "Show A and Show B", "Show A / Show B").
-	nameA := a.safeNorm()
-	nameB := b.safeNorm()
-	if hasSymmetricJoin(rawTitle, normTitle, nameA, nameB) {
-		reason := fmt.Sprintf("cross-franchise or multi-show collision between %q and %q", a.work.data.Item.Title, b.work.data.Item.Title)
-		sigs := append([]domain.MatchSignal{}, a.signals...)
-		sigs = append(sigs, domain.MatchSignal{Stage: "negative", Text: reason, Weight: -1.0})
-		return Result{
-			Matched:        false,
-			Ambiguous:      true,
-			NegativeReason: reason,
-			Evidence:       sigs,
-		}, true
+	// Check symmetric comparison / conjunction across ALL strong candidate pairs (not just top 2!).
+	for i := 0; i < len(strongIndices); i++ {
+		for j := i + 1; j < len(strongIndices); j++ {
+			a := &candidates[strongIndices[i]]
+			b := &candidates[strongIndices[j]]
+			if a.score < 0.76 || b.score < 0.76 {
+				continue
+			}
+			nameA := a.safeNorm()
+			nameB := b.safeNorm()
+			if hasSymmetricJoin(rawTitle, normTitle, nameA, nameB) {
+				reason := fmt.Sprintf("cross-franchise or multi-show comparison between %q and %q", a.work.data.Item.Title, b.work.data.Item.Title)
+				sigs := append([]domain.MatchSignal{}, a.signals...)
+				sigs = append(sigs, domain.MatchSignal{Stage: "negative", Text: reason, Weight: -1.0})
+				secondary := make([]SecondaryMatch, 0, len(strongIndices))
+				for _, idx := range strongIndices {
+					sc := &candidates[idx]
+					if sc.score < 0.76 {
+						continue
+					}
+					secondary = append(secondary, SecondaryMatch{
+						CatalogueItemID:  sc.work.data.Item.ID,
+						WorkKind:         sc.work.data.Item.Kind,
+						PrimaryTarget:    domain.TargetSpec{Scope: domain.TargetScopeSeries, Ordering: "aired"},
+						MediaConfidence:  round4(clamp01(sc.score)),
+						TargetConfidence: 0.70,
+					})
+				}
+				return Result{
+					Matched:             false,
+					Outcome:             domain.MatchOutcomeMulti,
+					SecondaryMatches:    secondary,
+					Ambiguous:           true,
+					NegativeReason:      reason,
+					DecisionReason:      reason,
+					ScoreDifference:     round4(clamp01(a.score) - clamp01(b.score)),
+					CompetingCandidates: buildCandidateSummaries(candidates),
+					Evidence:            sigs,
+				}, true
+			}
+		}
 	}
 
-	// Apply primary-show dominance indicators (primary segment, coordinate anchor, episode title, reference framing).
+	// Apply primary-show dominance indicators across all surviving candidates.
 	firstSegNorm := primaryTitleSegment(rawTitle)
-	applyPrimaryIndicators := func(c *scoredCandidate, other *scoredCandidate) {
+	snapshot := make([]scoredCandidate, len(candidates))
+	copy(snapshot, candidates)
+
+	for i := range candidates {
+		c := &candidates[i]
 		cNorm := c.safeNorm()
-		otherNorm := other.safeNorm()
 		inFirstSeg := ContainsPhrase(firstSegNorm, cNorm)
-		otherInFirstSeg := ContainsPhrase(firstSegNorm, otherNorm)
+
+		otherInFirstSeg := false
+		closerBeforeCoord := false
+		hasEarlierOtherBeforeCoord := false
+		for j := range snapshot {
+			if i == j {
+				continue
+			}
+			other := &snapshot[j]
+			if other.score < 0.72 {
+				continue
+			}
+			if ContainsPhrase(firstSegNorm, other.safeNorm()) {
+				otherInFirstSeg = true
+			}
+			if coord.kind != coordNone && c.matchPos <= coord.tokenIndex {
+				if other.matchPos > coord.tokenIndex {
+					closerBeforeCoord = true
+				} else if c.matchSeg == other.matchSeg && (coord.tokenIndex-c.matchEnd) < (coord.tokenIndex-other.matchEnd) {
+					closerBeforeCoord = true
+				} else if other.matchPos <= coord.tokenIndex {
+					hasEarlierOtherBeforeCoord = true
+				}
+			}
+		}
+
 		if inFirstSeg && !otherInFirstSeg {
 			c.score += 0.06
 			c.signals = append(c.signals, domain.MatchSignal{
@@ -1224,8 +1576,7 @@ func resolveMultiCandidateCollisions(rawTitle, normTitle string, coord parsedCoo
 			})
 		}
 
-		// Check if coordinate sits closer after c than other.
-		if coord.kind != coordNone && c.matchPos <= coord.tokenIndex && (other.matchPos > coord.tokenIndex || c.matchPos > other.matchPos) {
+		if closerBeforeCoord && !hasEarlierOtherBeforeCoord {
 			c.score += 0.06
 			c.signals = append(c.signals, domain.MatchSignal{
 				Stage:  "disambiguation",
@@ -1244,9 +1595,9 @@ func resolveMultiCandidateCollisions(rawTitle, normTitle string, coord parsedCoo
 			})
 		}
 
-		// Episode title match exclusively belonging to c.
+		// Episode title match belonging to c.
 		epRes := matchEpisodeTitle(rawTitle, c.work, 0)
-		if epRes.confidence >= 0.94 {
+		if epRes.confidence >= 0.94 && !epRes.isGenericSingle {
 			c.score += 0.08
 			c.signals = append(c.signals, domain.MatchSignal{
 				Stage:  "disambiguation",
@@ -1266,8 +1617,6 @@ func resolveMultiCandidateCollisions(rawTitle, normTitle string, coord parsedCoo
 		}
 	}
 
-	applyPrimaryIndicators(a, b)
-	applyPrimaryIndicators(b, a)
 	sortCandidates(candidates)
 
 	// Re-check margin after dominance signals.
@@ -1282,10 +1631,14 @@ func resolveMultiCandidateCollisions(rawTitle, normTitle string, coord parsedCoo
 			sigs := append([]domain.MatchSignal{}, best.signals...)
 			sigs = append(sigs, domain.MatchSignal{Stage: "negative", Text: reason, Weight: -0.8})
 			return Result{
-				Matched:        false,
-				Ambiguous:      true,
-				NegativeReason: reason,
-				Evidence:       sigs,
+				Matched:             false,
+				Outcome:             domain.MatchOutcomeAmbiguous,
+				Ambiguous:           true,
+				NegativeReason:      reason,
+				DecisionReason:      reason,
+				ScoreDifference:     round4(clamp01(best.score) - clamp01(second.score)),
+				CompetingCandidates: buildCandidateSummaries(candidates),
+				Evidence:            sigs,
 			}, true
 		}
 	}
@@ -1297,26 +1650,138 @@ func hasSymmetricJoin(rawTitle, normTitle, nameA, nameB string) bool {
 	if nameA == "" || nameB == "" {
 		return false
 	}
-	connectors := []string{"vs", "versus", "and", "or"}
-	for _, conn := range connectors {
-		if ContainsPhrase(normTitle, nameA+" "+conn+" "+nameB) || ContainsPhrase(normTitle, nameB+" "+conn+" "+nameA) {
-			return true
-		}
-	}
-	// Check slash separator in folded raw text ("Breaking Bad / Better Call Saul").
-	folded := strings.ToLower(FoldUnicode(rawTitle))
-	if strings.Contains(folded, "/") {
-		parts := strings.SplitN(folded, "/", 2)
-		if len(parts) == 2 {
-			p0 := NormalizeText(parts[0], true)
-			p1 := NormalizeText(parts[1], true)
-			if (ContainsPhrase(p0, nameA) && ContainsPhrase(p1, nameB)) ||
-				(ContainsPhrase(p0, nameB) && ContainsPhrase(p1, nameA)) {
-				return true
+	connectors := []string{"vs", "versus", "and", "or", "to"}
+	tokens := strings.Fields(normTitle)
+	tokA := strings.Fields(nameA)
+	tokB := strings.Fields(nameB)
+	if posA := containsTokenSlice(tokens, tokA); posA >= 0 {
+		if posB := containsTokenSlice(tokens, tokB); posB >= 0 && posA != posB {
+			firstEnd, secondStart := posA+len(tokA), posB
+			if posB < posA {
+				firstEnd, secondStart = posB+len(tokB), posA
+			}
+			gap := secondStart - firstEnd
+			if gap >= 1 && gap <= 4 {
+				// Allow adjacent connector OR coordinate interstitial words like "Season 5 vs Better Call Saul".
+				between := tokens[firstEnd:secondStart]
+				hasConn := false
+				allCoordOrConn := true
+				for _, bt := range between {
+					isConn := false
+					for _, conn := range connectors {
+						if bt == conn {
+							isConn = true
+							hasConn = true
+							break
+						}
+					}
+					if isConn {
+						continue
+					}
+					if bt != "season" && bt != "seasons" && bt != "episode" && bt != "episodes" &&
+						!reSeasonOnly.MatchString(bt) && !reSxE.MatchString(bt) && !isAllDigits(bt) {
+						allCoordOrConn = false
+						break
+					}
+				}
+				if hasConn && allCoordOrConn {
+					return true
+				}
 			}
 		}
 	}
+	if ContainsPhrase(normTitle, "comparing") || ContainsPhrase(normTitle, "comparison") {
+		if ContainsPhrase(normTitle, nameA) && ContainsPhrase(normTitle, nameB) {
+			return true
+		}
+	}
+	// Check slash separators across multiple slash-joined titles ("ShowA / ShowB / ShowC").
+	folded := strings.ToLower(FoldUnicode(rawTitle))
+	if strings.Contains(folded, "/") {
+		parts := strings.Split(folded, "/")
+		hasA, hasB := false, false
+		for _, p := range parts {
+			np := NormalizeText(p, true)
+			if ContainsPhrase(np, nameA) {
+				hasA = true
+			}
+			if ContainsPhrase(np, nameB) {
+				hasB = true
+			}
+		}
+		if hasA && hasB {
+			return true
+		}
+	}
 	return false
+}
+
+func buildCandidateSummaries(cands []scoredCandidate) []domain.CandidateScoreSummary {
+	out := make([]domain.CandidateScoreSummary, 0, len(cands))
+	for _, c := range cands {
+		varName := ""
+		if c.matchedVariant != nil {
+			varName = c.matchedVariant.raw
+		}
+		note := fmt.Sprintf("score=%.3f", clamp01(c.score))
+		if c.hasShowCue {
+			note += " (show_cue)"
+		}
+		out = append(out, domain.CandidateScoreSummary{
+			CatalogueItemID: c.work.data.Item.ID,
+			ExternalID:      c.work.data.Item.ExternalID,
+			Title:           c.work.data.Item.DisplayName,
+			Score:           round4(clamp01(c.score)),
+			RequireDisambig: c.work.data.Item.RequireDisambiguation,
+			MatchedVariant:  varName,
+			DecisionNote:    note,
+		})
+	}
+	return out
+}
+
+func finalizeResult(res Result) Result {
+	res.MatchVersion = MatchVersion
+	if res.Outcome == "" {
+		if res.Matched {
+			res.Outcome = domain.MatchOutcomeSingle
+		} else if res.Ambiguous {
+			res.Outcome = domain.MatchOutcomeAmbiguous
+		} else {
+			res.Outcome = domain.MatchOutcomeNone
+		}
+	}
+	if res.CoordinateConfidence == 0 && res.TargetConfidence > 0 {
+		res.CoordinateConfidence = res.TargetConfidence
+	}
+	if res.DecisionReason == "" {
+		res.DecisionReason = res.NegativeReason
+	}
+	for _, sig := range res.Evidence {
+		switch {
+		case sig.Stage == "negative" || sig.Weight < 0:
+			if sig.Stage == "disambiguation" || sig.Stage == "syntax" {
+				res.AmbiguityPenalties = append(res.AmbiguityPenalties, sig)
+			} else {
+				res.NegativeEvidence = append(res.NegativeEvidence, sig)
+			}
+		case sig.Weight > 0:
+			res.PositiveEvidence = append(res.PositiveEvidence, sig)
+		}
+	}
+	res.Trace = domain.MatchTrace{
+		MatchVersion:         MatchVersion,
+		Outcome:              res.Outcome,
+		DecisionReason:       res.DecisionReason,
+		PositiveEvidence:     res.PositiveEvidence,
+		NegativeEvidence:     res.NegativeEvidence,
+		AmbiguityPenalties:   res.AmbiguityPenalties,
+		CompetingCandidates:  res.CompetingCandidates,
+		ScoreDifference:      res.ScoreDifference,
+		MediaConfidence:      res.MediaConfidence,
+		CoordinateConfidence: res.CoordinateConfidence,
+	}
+	return res
 }
 
 func primaryTitleSegment(rawTitle string) string {
@@ -1359,6 +1824,81 @@ func clamp01(v float64) float64 {
 		return 1
 	}
 	return v
+}
+
+// ResolveSelectedCandidate resolves target coordinates for a shortlisted candidate work selected by
+// an optional AIDisambiguator when deterministic matching returned ambiguous or borderline.
+func (e *Engine) ResolveSelectedCandidate(res domain.DiscoveredResource, base Result, catalogueItemID int64, aiRes *AIDisambigResult) Result {
+	wIdx, ok := e.index.idToIdx[catalogueItemID]
+	if !ok {
+		return base
+	}
+	w := &e.works[wIdx]
+	coord := extractCoord(res.Title)
+	targetRes := resolveWorkTarget(res, w, coord)
+	if targetRes.rejected {
+		base.Matched = false
+		base.Outcome = domain.MatchOutcomeNone
+		base.NegativeReason = targetRes.reason
+		base.DecisionReason = targetRes.reason
+		base.Trace.AIUsed = true
+		if aiRes != nil {
+			base.Trace.AIProvider = aiRes.Provider
+			base.Trace.AIDecision = fmt.Sprintf("select:%d (rejected: %s)", catalogueItemID, targetRes.reason)
+		}
+		return base
+	}
+
+	mediaConf := 0.85
+	for _, c := range base.CompetingCandidates {
+		if c.CatalogueItemID == catalogueItemID && c.Score > 0 {
+			mediaConf = c.Score
+			break
+		}
+	}
+	if aiRes != nil && aiRes.Confidence > 0 {
+		mediaConf = math.Min(0.92, (mediaConf+aiRes.Confidence)/2.0)
+	}
+	mediaConf = round4(clamp01(mediaConf))
+	targetConf := round4(clamp01(targetRes.confidence))
+	composite := round4(math.Min(0.93, clamp01(0.55*mediaConf+0.45*targetConf)))
+
+	kind := w.data.Item.Kind
+	if kind == "" {
+		kind = domain.MediaKindTV
+	}
+	sigs := append([]domain.MatchSignal{}, base.Evidence...)
+	sigs = append(sigs, targetRes.signals...)
+	if aiRes != nil {
+		sigs = append(sigs, domain.MatchSignal{
+			Stage:  "ai_disambiguation",
+			Text:   fmt.Sprintf("%s selected candidate %d (%s)", aiRes.Provider, catalogueItemID, w.data.Item.DisplayName),
+			Weight: 0.05,
+		})
+	}
+
+	out := finalizeResult(Result{
+		Matched:              true,
+		Outcome:              domain.MatchOutcomeSingle,
+		CatalogueItemID:      w.data.Item.ID,
+		WorkKind:             kind,
+		PrimaryTarget:        targetRes.primary,
+		ExtraTargets:         targetRes.extras,
+		MediaConfidence:      mediaConf,
+		TargetConfidence:     targetConf,
+		CoordinateConfidence: targetConf,
+		CompositeConfidence:  composite,
+		DecisionReason:       fmt.Sprintf("ai disambiguated to %q (%s)", w.data.Item.DisplayName, targetRes.primary.Scope),
+		ScoreDifference:      base.ScoreDifference,
+		CompetingCandidates:  base.CompetingCandidates,
+		Evidence:             sigs,
+	})
+	out.Trace.AIUsed = true
+	if aiRes != nil {
+		out.Trace.AIProvider = aiRes.Provider
+		out.Trace.AIDecision = fmt.Sprintf("select:%d", catalogueItemID)
+	}
+	return out
 }
 
 func round4(v float64) float64 {

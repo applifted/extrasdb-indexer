@@ -25,6 +25,7 @@ type JSONLRecord struct {
 	ChannelVerified bool   `json:"channel_verified"`
 	PublishedAt     string `json:"published_at"`
 	DurationSeconds *int   `json:"duration_seconds"`
+	ThumbnailURL    string `json:"thumbnail_url"`
 	SourceKind      string `json:"source_kind"`
 	SourceRef       string `json:"source_ref"`
 	PermissionBasis string `json:"permission_basis"`
@@ -116,6 +117,7 @@ func ImportJSONLFeed(ctx context.Context, st *store.Store, path string, defaultT
 			Language:            lang,
 			PublishedAt:         strings.TrimSpace(rec.PublishedAt),
 			DurationSeconds:     rec.DurationSeconds,
+			ThumbnailURL:        firstHTTPS(rec.ThumbnailURL),
 			IsShort:             canon.IsShort,
 			RawMetadataJSON:     "{}",
 			MetadataFetchedAt:   nowISO,

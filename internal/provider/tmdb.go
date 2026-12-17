@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/applifted/extrasdb-indexer/internal/domain"
 	"github.com/applifted/extrasdb-indexer/internal/httpx"
 	"github.com/applifted/extrasdb-indexer/internal/logging"
+	"github.com/applifted/extrasdb-indexer/internal/match"
 	"github.com/applifted/extrasdb-indexer/internal/store"
 )
 
@@ -121,7 +123,19 @@ type tmdbTVDetailResp struct {
 	OriginalLanguage string   `json:"original_language"`
 	OriginCountry    []string `json:"origin_country"`
 	FirstAirDate     string   `json:"first_air_date"`
-	ExternalIDs      *struct {
+	Overview         string   `json:"overview"`
+	PosterPath       string   `json:"poster_path"`
+	BackdropPath     string   `json:"backdrop_path"`
+	VoteAverage      float64  `json:"vote_average"`
+	Popularity       float64  `json:"popularity"`
+	Status           string   `json:"status"`
+	Networks         []struct {
+		Name string `json:"name"`
+	} `json:"networks"`
+	CreatedBy []struct {
+		Name string `json:"name"`
+	} `json:"created_by"`
+	ExternalIDs *struct {
 		IMDbID string `json:"imdb_id"`
 		TVDBID int    `json:"tvdb_id"`
 	} `json:"external_ids"`
@@ -134,26 +148,42 @@ type tmdbTVDetailResp struct {
 		SeasonNumber int    `json:"season_number"`
 		EpisodeCount int    `json:"episode_count"`
 		AirDate      string `json:"air_date"`
+		Name         string `json:"name"`
+		Overview     string `json:"overview"`
+		PosterPath   string `json:"poster_path"`
 	} `json:"seasons"`
 	Videos *tmdbVideosResp `json:"videos"`
 }
 
 type tmdbSeasonDetailResp struct {
-	SeasonNumber int `json:"season_number"`
+	SeasonNumber int    `json:"season_number"`
+	Name         string `json:"name"`
+	Overview     string `json:"overview"`
+	PosterPath   string `json:"poster_path"`
+	AirDate      string `json:"air_date"`
 	Episodes     []struct {
 		EpisodeNumber int    `json:"episode_number"`
 		Name          string `json:"name"`
 		AirDate       string `json:"air_date"`
+		Overview      string `json:"overview"`
+		StillPath     string `json:"still_path"`
+		Runtime       *int   `json:"runtime"`
 	} `json:"episodes"`
 	Videos *tmdbVideosResp `json:"videos"`
 }
 
 type tmdbMovieDetailResp struct {
-	ID               int    `json:"id"`
-	Title            string `json:"title"`
-	OriginalTitle    string `json:"original_title"`
-	OriginalLanguage string `json:"original_language"`
-	ReleaseDate      string `json:"release_date"`
+	ID               int     `json:"id"`
+	Title            string  `json:"title"`
+	OriginalTitle    string  `json:"original_title"`
+	OriginalLanguage string  `json:"original_language"`
+	ReleaseDate      string  `json:"release_date"`
+	Overview         string  `json:"overview"`
+	PosterPath       string  `json:"poster_path"`
+	BackdropPath     string  `json:"backdrop_path"`
+	VoteAverage      float64 `json:"vote_average"`
+	Popularity       float64 `json:"popularity"`
+	Status           string  `json:"status"`
 	ExternalIDs      *struct {
 		IMDbID string `json:"imdb_id"`
 	} `json:"external_ids"`
@@ -196,6 +226,12 @@ func (c *TMDBClient) ResolveWorkMetadata(ctx context.Context, item domain.Catalo
 			OriginalTitle:    mv.OriginalTitle,
 			ReleaseYear:      parseYearPrefix(mv.ReleaseDate),
 			OriginalLanguage: mv.OriginalLanguage,
+			PosterPath:       strings.TrimSpace(mv.PosterPath),
+			BackdropPath:     strings.TrimSpace(mv.BackdropPath),
+			Overview:         strings.TrimSpace(mv.Overview),
+			VoteAverage:      mv.VoteAverage,
+			Popularity:       mv.Popularity,
+			Status:           strings.TrimSpace(mv.Status),
 			ExternalIDs:      map[string]string{},
 			Source:           "tmdb_api",
 		}
@@ -210,6 +246,7 @@ func (c *TMDBClient) ResolveWorkMetadata(ctx context.Context, item domain.Catalo
 		if mv.Videos != nil {
 			meta.Videos = append(meta.Videos, convertTMDBVideos(mv.Videos, "movie", nil, nil)...)
 		}
+		meta.RequireDisambiguation = match.ClassifyTitleAmbiguity(meta.Title, meta.AlternativeTitles, nil).RequireDisambiguation
 		return meta, nil
 	}
 
@@ -226,11 +263,27 @@ func (c *TMDBClient) ResolveWorkMetadata(ctx context.Context, item domain.Catalo
 		OriginalTitle:    tv.OriginalName,
 		ReleaseYear:      parseYearPrefix(tv.FirstAirDate),
 		OriginalLanguage: tv.OriginalLanguage,
+		PosterPath:       strings.TrimSpace(tv.PosterPath),
+		BackdropPath:     strings.TrimSpace(tv.BackdropPath),
+		Overview:         strings.TrimSpace(tv.Overview),
+		VoteAverage:      tv.VoteAverage,
+		Popularity:       tv.Popularity,
+		Status:           strings.TrimSpace(tv.Status),
 		ExternalIDs:      map[string]string{},
 		Source:           "tmdb_api",
 	}
 	if len(tv.OriginCountry) > 0 {
 		meta.OriginCountry = tv.OriginCountry[0]
+	}
+	for _, net := range tv.Networks {
+		if n := strings.TrimSpace(net.Name); n != "" {
+			meta.ContextKeywords = append(meta.ContextKeywords, n)
+		}
+	}
+	for _, cr := range tv.CreatedBy {
+		if n := strings.TrimSpace(cr.Name); n != "" {
+			meta.ContextKeywords = append(meta.ContextKeywords, n)
+		}
 	}
 	if tv.ExternalIDs != nil {
 		if tv.ExternalIDs.IMDbID != "" {
@@ -255,10 +308,30 @@ func (c *TMDBClient) ResolveWorkMetadata(ctx context.Context, item domain.Catalo
 			return nil, err
 		}
 		complete := len(sd.Episodes) > 0 && sec.EpisodeCount > 0 && len(sd.Episodes) >= sec.EpisodeCount
+		sName := strings.TrimSpace(sd.Name)
+		if sName == "" {
+			sName = strings.TrimSpace(sec.Name)
+		}
+		sOverview := strings.TrimSpace(sd.Overview)
+		if sOverview == "" {
+			sOverview = strings.TrimSpace(sec.Overview)
+		}
+		sPoster := strings.TrimSpace(sd.PosterPath)
+		if sPoster == "" {
+			sPoster = strings.TrimSpace(sec.PosterPath)
+		}
+		sAirDate := strings.TrimSpace(sd.AirDate)
+		if sAirDate == "" {
+			sAirDate = strings.TrimSpace(sec.AirDate)
+		}
 		meta.Seasons = append(meta.Seasons, catalogue.SeasonSummary{
 			SeasonNumber: sec.SeasonNumber,
 			EpisodeCount: sec.EpisodeCount,
 			IsComplete:   complete,
+			Name:         sName,
+			Overview:     sOverview,
+			PosterPath:   sPoster,
+			AirDate:      sAirDate,
 		})
 		sNum := sec.SeasonNumber
 		if sd.Videos != nil {
@@ -269,10 +342,14 @@ func (c *TMDBClient) ResolveWorkMetadata(ctx context.Context, item domain.Catalo
 				SeasonNumber:  sec.SeasonNumber,
 				EpisodeNumber: ep.EpisodeNumber,
 				Title:         ep.Name,
+				Overview:      strings.TrimSpace(ep.Overview),
+				StillPath:     strings.TrimSpace(ep.StillPath),
 				AirDate:       ep.AirDate,
+				Runtime:       ep.Runtime,
 			})
 		}
 	}
+	meta.RequireDisambiguation = match.ClassifyTitleAmbiguity(meta.Title, meta.AlternativeTitles, nil).RequireDisambiguation
 	return meta, nil
 }
 
@@ -389,15 +466,18 @@ func (c *TMDBClient) ingestVideoList(ctx context.Context, st *store.Store, item 
 		title := strings.TrimSpace(v.Name)
 		if title == "" {
 			title = fmt.Sprintf("%s %s", item.Title, v.Type)
-		} else if item.Title != "" && !strings.Contains(strings.ToLower(title), strings.ToLower(item.Title)) {
+		} else if item.Title != "" && !titleAlreadyNamesWork(title, item) {
 			title = fmt.Sprintf("%s — %s", item.Title, title)
 		}
-		if v.Scope == "episode" && v.Season != nil && v.Episode != nil && !strings.Contains(strings.ToLower(title), "episode") && !strings.Contains(strings.ToLower(title), fmt.Sprintf("s%02de%02d", *v.Season, *v.Episode)) {
+		normTitle := match.NormalizeText(title, true)
+		if v.Scope == "episode" && v.Season != nil && v.Episode != nil && !hasEpisodeMarker(normTitle, *v.Season, *v.Episode) {
 			title = fmt.Sprintf("%s S%02dE%02d %s (%s)", item.Title, *v.Season, *v.Episode, title, v.Type)
-		} else if v.Scope == "season" && v.Season != nil && !strings.Contains(strings.ToLower(title), "season") {
+			normTitle = match.NormalizeText(title, true)
+		} else if v.Scope == "season" && v.Season != nil && !hasSeasonMarker(normTitle) {
 			title = fmt.Sprintf("%s Season %d %s (%s)", item.Title, *v.Season, title, v.Type)
+			normTitle = match.NormalizeText(title, true)
 		}
-		if v.Type != "" && !strings.Contains(strings.ToLower(title), strings.ToLower(v.Type)) {
+		if typeNorm := match.NormalizeText(v.Type, true); typeNorm != "" && !match.ContainsPhrase(normTitle, typeNorm) {
 			title = fmt.Sprintf("%s [%s]", title, v.Type)
 		}
 		lang := strings.ToLower(strings.TrimSpace(v.Language))
@@ -476,6 +556,7 @@ func (c *TMDBClient) GenerateCatalogue(ctx context.Context, opts catalogue.Gener
 				Aliases:          meta.AlternativeTitles,
 			})
 		}
+		populateGeneratedDisambiguation(out)
 		return out, nil
 	}
 
@@ -551,7 +632,107 @@ func (c *TMDBClient) GenerateCatalogue(ctx context.Context, opts catalogue.Gener
 			OriginalLanguage: r.OriginalLang,
 		})
 	}
+	populateGeneratedDisambiguation(out)
 	return out, nil
+}
+
+func populateGeneratedDisambiguation(defs []catalogue.ShowDefinition) {
+	allTitles := make([]string, 0, len(defs))
+	for _, d := range defs {
+		if d.Title != "" {
+			allTitles = append(allTitles, d.Title)
+		}
+	}
+	for i := range defs {
+		amb := match.ClassifyTitleAmbiguity(defs[i].Title, defs[i].Aliases, allTitles)
+		defs[i].RequireDisambiguation = amb.RequireDisambiguation
+	}
+}
+
+var (
+	tmdbSxERegex      = regexp.MustCompile(`\bs\d{1,2}\s*e\d{1,3}\b`)
+	tmdbSeasonNumWord = regexp.MustCompile(`\bseason\b|\bs\d{1,2}\b`)
+)
+
+// titleAlreadyNamesWork checks with word-boundary and ambiguity-aware syntax whether a TMDB video
+// name already anchors the catalogue work (preventing naive substring hits like "From Vaults" on "FROM"
+// or "Darkest" on "Dark").
+func titleAlreadyNamesWork(rawTitle string, item domain.CatalogueItem) bool {
+	normTitle := match.NormalizeText(rawTitle, true)
+	if normTitle == "" {
+		return false
+	}
+	workNorm := match.NormalizeText(item.Title, true)
+	if workNorm == "" {
+		return true
+	}
+
+	isAmbig := item.RequireDisambiguation
+	if !isAmbig && item.RequireDisambiguationOverride == nil {
+		isAmbig = match.ClassifyTitleAmbiguity(item.Title, item.Aliases, nil).RequireDisambiguation
+	}
+
+	if !isAmbig {
+		if match.ContainsPhrase(normTitle, workNorm) {
+			return true
+		}
+		for _, a := range item.Aliases {
+			if an := match.NormalizeText(a, true); an != "" && len(strings.Fields(an)) >= 2 && match.ContainsPhrase(normTitle, an) {
+				return true
+			}
+		}
+		return false
+	}
+
+	// For ambiguous titles (e.g. "FROM", "You", "Dark", "Fallout", "Silo", "The Office"),
+	// only consider the title already anchored if it appears in leading/framed subject position
+	// or via a multi-word disambiguating alias.
+	for _, a := range item.Aliases {
+		if an := match.NormalizeText(a, true); an != "" && len(strings.Fields(an)) >= 2 && match.ContainsPhrase(normTitle, an) {
+			return true
+		}
+	}
+
+	if normTitle == workNorm {
+		return true
+	}
+	workTokens := strings.Fields(workNorm)
+	doc := match.AnalyzeSyntax(rawTitle)
+	if len(doc.Tokens) < len(workTokens) {
+		return false
+	}
+	for i, wt := range workTokens {
+		if doc.Tokens[i].Norm != wt {
+			return false
+		}
+	}
+	if len(doc.Tokens) == len(workTokens) {
+		return true
+	}
+	lastMatched := doc.Tokens[len(workTokens)-1]
+	nextTok := doc.Tokens[len(workTokens)]
+	if lastMatched.DelimAfter {
+		return true
+	}
+	if nextTok.Norm == "season" || nextTok.Norm == "series" || nextTok.Norm == "episode" || tmdbSxERegex.MatchString(nextTok.Norm) || tmdbSeasonNumWord.MatchString(nextTok.Norm) {
+		return true
+	}
+	if len(workTokens) == 1 && !doc.WholeTitleAllCaps && doc.Tokens[0].IsAllCaps && len([]rune(doc.Tokens[0].Norm)) >= 3 {
+		// Stylized ALL-CAPS leading token like "FROM Cast Interviews" (but not "FROM the Set").
+		return nextTok.Norm != "the" && nextTok.Norm != "a" && nextTok.Norm != "an" && nextTok.Norm != "my" && nextTok.Norm != "our"
+	}
+	return false
+}
+
+func hasEpisodeMarker(normTitle string, season, episode int) bool {
+	if match.ContainsPhrase(normTitle, "episode") || match.ContainsPhrase(normTitle, "ep") {
+		return true
+	}
+	return match.ContainsPhrase(normTitle, fmt.Sprintf("s%02de%02d", season, episode)) || tmdbSxERegex.MatchString(normTitle)
+}
+
+func hasSeasonMarker(normTitle string) bool {
+	return match.ContainsPhrase(normTitle, "season") || tmdbSeasonNumWord.MatchString(normTitle)
 }
 
 func convertTMDBVideos(v *tmdbVideosResp, scope string, season, episode *int) []catalogue.VideoMeta {
@@ -581,9 +762,9 @@ func isPromoTMDBType(t, name string) bool {
 	case "trailer", "teaser", "opening credits":
 		return true
 	case "clip":
-		low := strings.ToLower(name)
+		normName := match.NormalizeText(name, true)
 		for _, keep := range []string{"deleted", "extended", "behind", "featurette", "blooper", "gag", "recap", "making", "inside", "interview"} {
-			if strings.Contains(low, keep) {
+			if match.ContainsPhrase(normName, keep) {
 				return false
 			}
 		}

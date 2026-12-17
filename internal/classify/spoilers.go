@@ -33,9 +33,9 @@ type seasonMentions struct {
 }
 
 var (
-	// Negated spoiler disclaimers must be masked before scanning for spoiler warnings.
+	// Negated spoiler disclaimers (including "No Season 2 Spoilers", "Without S2 Spoilers") must be masked before scanning for spoiler warnings.
 	negatedSpoilerRe = regexp.MustCompile(
-		`\b(?:no|without|zero|free of|non[\s-])\s*(?:(?:book|novel|manga|comic|comics|comic book|game|video game|source material|series|season|episode|future|full)\s+)*spoilers?\b|\bspoiler[\s-]?free\b`,
+		`\b(?:no|without|zero|free of|non[\s-])\s*(?:(?:book|novel|manga|comic|comics|comic book|game|video game|source material|series|future|full|season(?:\s+\d{1,2})?|s\d{1,2}|episodes?(?:\s+\d{1,3})?|ep\.?\s*\d{1,3})\s+)*spoilers?\b|\bspoiler[\s-]?free\b`,
 	)
 
 	// Source-material / cross-medium spoiler patterns.
@@ -46,7 +46,7 @@ var (
 		{label: "book/novel spoilers", re: regexp.MustCompile(`\b(?:book|novel)\s+spoilers?\b`)},
 		{label: "comic/manga spoilers", re: regexp.MustCompile(`\b(?:comic\s*book|comics?|manga)\s+spoilers?\b`)},
 		{label: "game spoilers", re: regexp.MustCompile(`\b(?:video\s+game|game)\s+spoilers?\b`)},
-		{label: "source material comparison", re: regexp.MustCompile(`\b(?:source\s+material|lore)\s+spoilers?\b|\b(?:from|in|compared\s+to)\s+the\s+(?:books?|novels?|comics?|manga|games?)\b|\b(?:book|comic|game)\s+vs\.?\s+(?:show|movie|film|series)\b`)},
+		{label: "source material comparison", re: regexp.MustCompile(`\b(?:source\s+material|lore)\s+spoilers?\b|\b(?:from|in|compared\s+to|based\s+on|adapted\s+from)\s+(?:the\s+)?(?:video\s+)?(?:books?|novels?|comics?|manga|games?)\b|\b(?:video\s+)?(?:book|comic|game)\s+(?:vs\.?|to)\s+(?:show|movie|film|series|tv|screen)\b`)},
 	}
 
 	// Global / unbounded series / leak / alert cues.
@@ -54,9 +54,12 @@ var (
 	fullSpoilersRe       = regexp.MustCompile(`\bfull\s+(?:series\s+)?spoilers?\b|\bmajor\s+spoilers?\b`)
 	seriesWideRe         = regexp.MustCompile(`\b(?:entire|whole|all|complete)\s+series\b|\ball\s+seasons?\b|\bseries[\s-]wide\b|\bseries\s+(?:recap|retrospective|spoilers?)\b|\b(?:full|complete)\s+retrospective\b`)
 	leakRe               = regexp.MustCompile(`\bleak(?:s|ed)?\b`)
-	unboundedFutureRe    = regexp.MustCompile(`\b(?:future|upcoming)\s+(?:episodes?|seasons?|spoilers?|events?|storylines?|plots?)\b|\b(?:next|later)\s+(?:episodes?|week)\b|\brest\s+of\s+(?:the\s+)?season\b|\blater\s+this\s+season\b`)
+	unboundedFutureRe    = regexp.MustCompile(`\b(?:future|upcoming)\s+(?:episodes?|seasons?|spoilers?|events?|storylines?|plots?|installments?|sequels?|parts?)\b|\b(?:next|later)\s+(?:episodes?|week)\b|\brest\s+of\s+(?:the\s+)?season\b|\blater\s+this\s+season\b`)
 	nextSeasonRe         = regexp.MustCompile(`\b(?:next|future|upcoming)\s+season\b`)
-	seasonTheoryRe       = regexp.MustCompile(`\b(?:season\s+(\d{1,2})|s(\d{1,2}))\s+(?:theor(?:y|ies)|predictions?)\b`)
+	seasonTheoryRe       = regexp.MustCompile(`\b(?:season\s+(\d{1,2})|s(\d{1,2}))\s+(?:theor(?:y|ies)|predictions?|speculation|spoilers?|setup)\b`)
+	futureOfShowRe       = regexp.MustCompile(`\bfuture\s+of\b|\band\s+beyond\b|\bseason\s+\d{1,2}\s+to\s+(?:the\s+)?(?:present|now|end|finale|future)\b`)
+	partInstallmentRe    = regexp.MustCompile(`\bpart\s+(?:(ii|iii|iv|v|vi)|([2-9]))\b`)
+	seasonPartContextRe  = regexp.MustCompile(`\bseason\s+\d{1,2}\s*\(?\s*part\s+(?:ii|iii|iv|v|vi|[2-9])\b`)
 	futureGeneralRe      = regexp.MustCompile(`\bfuture\b`)
 	whatHappensNextRe    = regexp.MustCompile(`\bwhat\s+happens\s+next\b`)
 	postCreditsRe        = regexp.MustCompile(`\bpost[\s-]?credits\b`)
@@ -499,8 +502,21 @@ func assessRecapSpoilers(
 		return unknownSpoiler(reason, 0.45, evidence)
 	}
 
-	// If a season recap explicitly references an episode in a later season (outside prep context),
+	// If a season recap explicitly references an episode or unverified later season,
 	// conservatively mark unknown rather than under-reporting the spoiler boundary.
+	if len(episodes) > 0 {
+		for _, s := range seasons.Spoiled {
+			if !episodesContainSeason(episodes, s) {
+				reason := fmt.Sprintf("recap references unverified or future season %d", s)
+				evidence = append(evidence, domain.MatchSignal{
+					Stage:  "spoilers:recap_unverified_season",
+					Text:   reason,
+					Weight: -0.50,
+				})
+				return unknownSpoiler(reason, 0.45, evidence)
+			}
+		}
+	}
 	for _, ref := range epRefs {
 		if ref.HasExplicitSeason && ref.Season > maxSeason && !isPrepBeforeOffset(masked, ref.Start) {
 			reason := fmt.Sprintf("recap references later episode S%02dE%02d beyond season %d", ref.Season, ref.Episode, maxSeason)
@@ -554,6 +570,15 @@ func assessSeasonTargetSpoilers(
 	}
 
 	maxSeason := *target.Season
+	if len(episodes) > 0 && !episodesContainSeason(episodes, maxSeason) {
+		reason := fmt.Sprintf("target season %d has no aired episodes in catalogue", maxSeason)
+		evidence = append(evidence, domain.MatchSignal{
+			Stage:  "spoilers:unverified_target_season",
+			Text:   reason,
+			Weight: -0.50,
+		})
+		return unknownSpoiler(reason, 0.42, evidence)
+	}
 	for _, et := range extraTargets {
 		if et.Scope == domain.TargetScopeSeries {
 			reason := "extra target covers entire series"
@@ -747,8 +772,12 @@ func assessEpisodeTargetSpoilers(
 		}
 	}
 
-	// Check post-credits uncertainty on TV episode ending_explained.
-	if sub == domain.SubcategoryEndingExplained && postCreditsRe.MatchString(masked) {
+	// Check post-credits uncertainty on analytical TV episode coverage.
+	if (sub == domain.SubcategoryEndingExplained ||
+		sub == domain.SubcategoryBreakdown ||
+		sub == domain.SubcategoryTheory ||
+		sub == domain.SubcategoryEasterEggs ||
+		sub == domain.SubcategoryVideoEssay) && postCreditsRe.MatchString(masked) {
 		if postCreditsFutureRe.MatchString(masked) {
 			reason := "ending explanation discusses post-credits future setup or theories"
 			evidence = append(evidence, domain.MatchSignal{
@@ -948,6 +977,36 @@ func detectFutureSeasonTheoryOrFuture(
 	if nextSeasonRe.MatchString(masked) {
 		return "references next or future season speculation", true
 	}
+	if futureOfShowRe.MatchString(masked) {
+		return "discusses future or unbounded post-season trajectory", true
+	}
+
+	for _, idx := range partInstallmentRe.FindAllStringSubmatchIndex(masked, -1) {
+		r1, r2 := "", ""
+		if idx[2] >= 0 && idx[3] >= 0 {
+			r1 = masked[idx[2]:idx[3]]
+		}
+		if idx[4] >= 0 && idx[5] >= 0 {
+			r2 = masked[idx[4]:idx[5]]
+		}
+		partNum := parsePartNumber(r1, r2)
+		if partNum <= 0 {
+			continue
+		}
+		winStart := idx[0] - 20
+		if winStart < 0 {
+			winStart = 0
+		}
+		if seasonPartContextRe.MatchString(masked[winStart:idx[1]]) {
+			continue
+		}
+		if targetSeason > 0 && partNum > targetSeason {
+			return fmt.Sprintf("references future installment Part %d beyond season %d", partNum, targetSeason), true
+		}
+		if partNum >= 3 {
+			return fmt.Sprintf("references future installment Part %d", partNum), true
+		}
+	}
 
 	if m := seasonTheoryRe.FindStringSubmatch(masked); len(m) > 0 {
 		s := 0
@@ -979,6 +1038,27 @@ func detectFutureSeasonTheoryOrFuture(
 	return "", false
 }
 
+func parsePartNumber(roman, digit string) int {
+	switch strings.ToLower(roman) {
+	case "ii":
+		return 2
+	case "iii":
+		return 3
+	case "iv":
+		return 4
+	case "v":
+		return 5
+	case "vi":
+		return 6
+	}
+	if digit != "" {
+		if n, err := strconv.Atoi(digit); err == nil {
+			return n
+		}
+	}
+	return 0
+}
+
 func maxEpisodeCeiling(
 	baseS int,
 	baseE int,
@@ -1008,6 +1088,9 @@ func maxEpisodeCeiling(
 			}
 		}
 		if ref.Season > maxS || (ref.Season == maxS && ref.Episode > maxE) {
+			if ref.Season > baseS && len(episodes) > 0 && !episodesContainSeason(episodes, ref.Season) {
+				return 0, 0, hasExplicitTargetMention, fmt.Sprintf("mentions unverified or future season %d episode %d", ref.Season, ref.Episode)
+			}
 			// Verify the mentioned later episode does not exceed a known complete season count.
 			if finEp, ok := seasonFinaleEpisode(episodes, ref.Season); ok && ref.Episode > finEp {
 				return 0, 0, hasExplicitTargetMention, fmt.Sprintf("mentions S%02dE%02d exceeding season %d episode count %d", ref.Season, ref.Episode, ref.Season, finEp)

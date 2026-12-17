@@ -1581,3 +1581,332 @@ func ptrVal(p *int) string {
 	}
 	return fmt.Sprintf("%d", *p)
 }
+
+func TestMatchingV2AmbiguityAndSyntaxRegressions(t *testing.T) {
+	ambiguousTitles := []string{
+		"From", "You", "Dark", "Lost", "See", "Evil",
+		"House", "Friends", "The Office", "The Bear", "Silo", "Fallout",
+	}
+	for _, title := range ambiguousTitles {
+		if !ClassifyTitleAmbiguity(title, nil, nil).RequireDisambiguation {
+			t.Errorf("expected ClassifyTitleAmbiguity(%q).RequireDisambiguation == true", title)
+		}
+	}
+
+	makeWork := func(id int64, extID, title string, year int, seasons ...int) CatalogueWorkData {
+		eps := []domain.EpisodeRecord{}
+		for _, s := range seasons {
+			eps = append(eps, domain.EpisodeRecord{
+				CatalogueItemID: id,
+				SeasonNumber:    s,
+				IsSeasonRecord:  true,
+				EpisodeCount:    10,
+				IsComplete:      true,
+			})
+			for e := 1; e <= 6; e++ {
+				eps = append(eps, domain.EpisodeRecord{
+					CatalogueItemID: id,
+					SeasonNumber:    s,
+					EpisodeNumber:   e,
+					Title:           fmt.Sprintf("%s S%02dE%02d", title, s, e),
+					AirDate:         fmt.Sprintf("%04d-01-%02d", year, e),
+					Ordering:        "aired",
+				})
+			}
+		}
+		return CatalogueWorkData{
+			Item: domain.CatalogueItem{
+				ID:               id,
+				Provider:         "tmdb",
+				Kind:             domain.MediaKindTV,
+				ExternalID:       extID,
+				Title:            title,
+				DisplayName:      title,
+				ReleaseYear:      domain.IntPtr(year),
+				OriginalLanguage: "en",
+				Enabled:          true,
+			},
+			Episodes: eps,
+		}
+	}
+
+	ambigSet := []CatalogueWorkData{
+		makeWork(101, "124364", "From", 2022, 1, 2, 3),
+		makeWork(102, "78191", "You", 2018, 1, 2, 3, 4),
+		makeWork(103, "70523", "Dark", 2017, 1, 2, 3),
+		makeWork(104, "4607", "Lost", 2004, 1, 2),
+		makeWork(105, "80752", "See", 2019, 1, 2),
+		makeWork(106, "86848", "Evil", 2019, 1, 2),
+		makeWork(107, "1408", "House", 2004, 1, 2),
+		makeWork(108, "1668", "Friends", 1994, 1, 2),
+		makeWork(109, "2316", "The Office", 2005, 1, 2),
+		makeWork(110, "136315", "The Bear", 2022, 1, 2),
+	}
+
+	fullSet := append([]CatalogueWorkData{}, ambigSet...)
+	fullSet = append(fullSet,
+		makeWork(111, "125988", "Silo", 2023, 1, 2),
+		makeWork(112, "106379", "Fallout", 2024, 1, 2),
+		makeWork(113, "95396", "Severance", 2022, 1, 2),
+		makeWork(114, "1396", "Breaking Bad", 2008, 1, 2),
+		makeWork(115, "100088", "The Last of Us", 2023, 1, 2),
+	)
+
+	fullEngine := NewEngine(fullSet)
+	ambigOnlyEngine := NewEngine(ambigSet)
+
+	t.Run("Fallout From Vaults to Wasteland with competing From", func(t *testing.T) {
+		res := fullEngine.Match(domain.DiscoveredResource{
+			Title:       "Fallout — From Vaults to Wasteland Making Season One [Behind the Scenes]",
+			PublishedAt: "2024-04-20",
+		})
+		if !res.Matched || res.CatalogueItemID != 112 || res.PrimaryTarget.Scope != domain.TargetScopeSeason || !intPtrEqual(res.PrimaryTarget.Season, domain.IntPtr(1)) {
+			t.Fatalf("expected Fallout S1, got %+v", res)
+		}
+		// Without Fallout in catalogue, must NEVER mis-match to From!
+		noFallout := ambigOnlyEngine.Match(domain.DiscoveredResource{
+			Title:       "Fallout — From Vaults to Wasteland Making Season One [Behind the Scenes]",
+			PublishedAt: "2024-04-20",
+		})
+		if noFallout.Matched || noFallout.CatalogueItemID == 101 {
+			t.Fatalf("expected unmatched when Fallout absent (never From), got %+v", noFallout)
+		}
+	})
+
+	t.Run("From the Vault Silo S2 vs absent Silo", func(t *testing.T) {
+		res := fullEngine.Match(domain.DiscoveredResource{
+			Title:       "From the Vault: Silo Season 2 Explained",
+			PublishedAt: "2024-12-01",
+		})
+		if !res.Matched || res.CatalogueItemID != 111 || res.PrimaryTarget.Scope != domain.TargetScopeSeason || !intPtrEqual(res.PrimaryTarget.Season, domain.IntPtr(2)) {
+			t.Fatalf("expected Silo S2, got %+v", res)
+		}
+		noSilo := ambigOnlyEngine.Match(domain.DiscoveredResource{
+			Title:       "From the Vault: Silo Season 2 Explained",
+			PublishedAt: "2024-12-01",
+		})
+		if noSilo.Matched || noSilo.Outcome != domain.MatchOutcomeNone {
+			t.Fatalf("expected outcome none without Silo, got %+v", noSilo)
+		}
+	})
+
+	t.Run("From the Vault alone -> none", func(t *testing.T) {
+		res := fullEngine.Match(domain.DiscoveredResource{Title: "From the Vault"})
+		if res.Matched || res.Outcome != domain.MatchOutcomeNone {
+			t.Fatalf("expected none for From the Vault alone, got %+v", res)
+		}
+	})
+
+	t.Run("Clickbait pronouns and adjectives with and without target show", func(t *testing.T) {
+		cases := []struct {
+			title      string
+			wantWorkID int64
+		}{
+			{"What You Missed in Severance", 113},
+			{"The Dark Truth About Breaking Bad", 114},
+			{"Everything You Missed in The Last of Us", 115},
+		}
+		for _, tc := range cases {
+			got := fullEngine.Match(domain.DiscoveredResource{Title: tc.title})
+			if !got.Matched || got.CatalogueItemID != tc.wantWorkID {
+				t.Errorf("%q with full catalogue: expected work %d, got matched=%v id=%d reason=%s", tc.title, tc.wantWorkID, got.Matched, got.CatalogueItemID, got.DecisionReason)
+			}
+			without := ambigOnlyEngine.Match(domain.DiscoveredResource{Title: tc.title})
+			if without.Matched {
+				t.Errorf("%q without target show: expected unmatched (never From/You/Dark), got matched id=%d", tc.title, without.CatalogueItemID)
+			}
+		}
+	})
+
+	t.Run("Explicit From and Dark matches succeed cleanly", func(t *testing.T) {
+		fromRes := fullEngine.Match(domain.DiscoveredResource{
+			Title:       "FROM Season 3 Episode 5 Explained",
+			PublishedAt: "2024-11-01",
+		})
+		if !fromRes.Matched || fromRes.CatalogueItemID != 101 ||
+			fromRes.PrimaryTarget.Scope != domain.TargetScopeEpisode ||
+			!intPtrEqual(fromRes.PrimaryTarget.Season, domain.IntPtr(3)) ||
+			!intPtrEqual(fromRes.PrimaryTarget.Episode, domain.IntPtr(5)) {
+			t.Fatalf("expected From S03E05, got %+v", fromRes)
+		}
+
+		darkRes := fullEngine.Match(domain.DiscoveredResource{
+			Title:       "Dark Season 2 Ending Explained",
+			PublishedAt: "2019-07-01",
+		})
+		if !darkRes.Matched || darkRes.CatalogueItemID != 103 ||
+			darkRes.PrimaryTarget.Scope != domain.TargetScopeSeason ||
+			!intPtrEqual(darkRes.PrimaryTarget.Season, domain.IntPtr(2)) {
+			t.Fatalf("expected Dark S2, got %+v", darkRes)
+		}
+	})
+
+	t.Run("From Silo to Fallout multi or ambiguous with both competitors", func(t *testing.T) {
+		res := fullEngine.Match(domain.DiscoveredResource{
+			Title:       "From Silo to Fallout: Comparing Two Worlds",
+			PublishedAt: "2024-06-01",
+		})
+		if res.Matched {
+			t.Fatalf("expected non-single-winner outcome for multi-show comparison, got %+v", res)
+		}
+		if res.Outcome != domain.MatchOutcomeMulti && res.Outcome != domain.MatchOutcomeAmbiguous {
+			t.Fatalf("expected multi or ambiguous outcome, got %q", res.Outcome)
+		}
+		seenSilo, seenFallout := false, false
+		for _, c := range res.CompetingCandidates {
+			if c.CatalogueItemID == 111 {
+				seenSilo = true
+			}
+			if c.CatalogueItemID == 112 {
+				seenFallout = true
+			}
+		}
+		if !seenSilo || !seenFallout {
+			t.Fatalf("expected both Silo (111) and Fallout (112) in CompetingCandidates, got %+v", res.CompetingCandidates)
+		}
+	})
+
+	t.Run("Inside the Office of a Hollywood Producer -> none", func(t *testing.T) {
+		res := fullEngine.Match(domain.DiscoveredResource{
+			Title: "Inside the Office of a Hollywood Producer",
+		})
+		if res.Matched || res.Outcome != domain.MatchOutcomeNone {
+			t.Fatalf("expected none (never The Office), got %+v", res)
+		}
+	})
+}
+
+func TestMatchingV2ReviewerRegressions(t *testing.T) {
+	makeEps := func(workID int64, year int, seasons map[int][]string) []domain.EpisodeRecord {
+		var eps []domain.EpisodeRecord
+		for s, titles := range seasons {
+			eps = append(eps, domain.EpisodeRecord{
+				CatalogueItemID: workID,
+				SeasonNumber:    s,
+				IsSeasonRecord:  true,
+				EpisodeCount:    len(titles),
+				IsComplete:      true,
+			})
+			for i, epTitle := range titles {
+				eps = append(eps, domain.EpisodeRecord{
+					CatalogueItemID: workID,
+					SeasonNumber:    s,
+					EpisodeNumber:   i + 1,
+					Title:           epTitle,
+					AirDate:         fmt.Sprintf("%04d-04-%02d", year, i+1),
+					Ordering:        "aired",
+				})
+			}
+		}
+		return eps
+	}
+
+	works := []CatalogueWorkData{
+		{
+			Item: domain.CatalogueItem{
+				ID: 1, Provider: "tmdb", Kind: domain.MediaKindTV, ExternalID: "124364",
+				Title: "From", DisplayName: "From", ReleaseYear: domain.IntPtr(2022), OriginalLanguage: "en", Enabled: true,
+			},
+			Episodes: makeEps(1, 2022, map[int][]string{1: {"Long Day's Journey Into Night"}, 2: {"Strangers in a Strange Land"}, 3: {"Shatter"}}),
+		},
+		{
+			Item: domain.CatalogueItem{
+				ID: 2, Provider: "tmdb", Kind: domain.MediaKindTV, ExternalID: "4607",
+				Title: "Lost", DisplayName: "Lost", ReleaseYear: domain.IntPtr(2004), OriginalLanguage: "en", Enabled: true,
+			},
+			Episodes: makeEps(2, 2004, map[int][]string{1: {"Pilot: Part 1", "Pilot: Part 2"}}),
+		},
+		{
+			Item: domain.CatalogueItem{
+				ID: 3, Provider: "tmdb", Kind: domain.MediaKindTV, ExternalID: "86848",
+				Title: "Evil", DisplayName: "Evil", ReleaseYear: domain.IntPtr(2019), OriginalLanguage: "en", Enabled: true,
+			},
+			Episodes: makeEps(3, 2019, map[int][]string{1: {"Genesis 1"}}),
+		},
+		{
+			Item: domain.CatalogueItem{
+				ID: 4, Provider: "tmdb", Kind: domain.MediaKindTV, ExternalID: "70523",
+				Title: "Dark", DisplayName: "Dark", ReleaseYear: domain.IntPtr(2017), OriginalLanguage: "de", Enabled: true,
+			},
+			Episodes: makeEps(4, 2017, map[int][]string{1: {"Secrets", "Lies", "Past and Present"}}),
+		},
+		{
+			Item: domain.CatalogueItem{
+				ID: 5, Provider: "tmdb", Kind: domain.MediaKindTV, ExternalID: "106379",
+				Title: "Fallout", DisplayName: "Fallout", ReleaseYear: domain.IntPtr(2024), OriginalLanguage: "en", Enabled: true,
+			},
+			Episodes: makeEps(5, 2024, map[int][]string{1: {"The End", "The Target", "The Head", "The Ghouls"}}),
+		},
+		{
+			Item: domain.CatalogueItem{
+				ID: 6, Provider: "tmdb", Kind: domain.MediaKindTV, ExternalID: "1396",
+				Title: "Breaking Bad", DisplayName: "Breaking Bad", ReleaseYear: domain.IntPtr(2008), OriginalLanguage: "en", Enabled: true,
+			},
+			Episodes: makeEps(6, 2008, map[int][]string{5: {"Live Free or Die"}}),
+		},
+		{
+			Item: domain.CatalogueItem{
+				ID: 7, Provider: "tmdb", Kind: domain.MediaKindTV, ExternalID: "60059",
+				Title: "Better Call Saul", DisplayName: "Better Call Saul", ReleaseYear: domain.IntPtr(2015), OriginalLanguage: "en", Enabled: true,
+			},
+			Episodes: makeEps(7, 2015, map[int][]string{6: {"Wine and Roses"}}),
+		},
+	}
+
+	eng := NewEngine(works)
+
+	for _, negTitle := range []string{
+		"Got LOST in the woods Explained",
+		"The Lost Art of Cinematography in Modern Film",
+		"FROM DUSK Till Dawn Ending Explained",
+		"EVIL DEAD Rise Explained",
+	} {
+		t.Run("Negative/"+negTitle, func(t *testing.T) {
+			res := eng.Match(domain.DiscoveredResource{Title: negTitle})
+			if res.Matched || res.Outcome != domain.MatchOutcomeNone {
+				t.Fatalf("%q: expected unmatched Outcome=none, got matched=%v outcome=%q work=%d reason=%s",
+					negTitle, res.Matched, res.Outcome, res.CatalogueItemID, res.DecisionReason)
+			}
+		})
+	}
+
+	t.Run("Inflection collision Fallout Becoming The Ghoul stays series/season not S01E04", func(t *testing.T) {
+		res := eng.Match(domain.DiscoveredResource{
+			Title:       "Fallout Becoming The Ghoul Behind the Scenes",
+			PublishedAt: "2024-04-20",
+		})
+		if !res.Matched || res.CatalogueItemID != 5 {
+			t.Fatalf("expected Fallout work 5, got %+v", res)
+		}
+		if res.PrimaryTarget.Scope == domain.TargetScopeEpisode {
+			t.Fatalf("expected series/season scope (must NOT match S01E04 The Ghouls on inflection 'The Ghoul'), got episode target %+v", res.PrimaryTarget)
+		}
+	})
+
+	t.Run("Generic episode title Dark Season 1 Secrets Explained stays Season 1 not S01E01", func(t *testing.T) {
+		res := eng.Match(domain.DiscoveredResource{
+			Title:       "Dark Season 1 Secrets Explained",
+			PublishedAt: "2018-01-15",
+		})
+		if !res.Matched || res.CatalogueItemID != 4 {
+			t.Fatalf("expected Dark work 4, got %+v", res)
+		}
+		if res.PrimaryTarget.Scope != domain.TargetScopeSeason || !intPtrEqual(res.PrimaryTarget.Season, domain.IntPtr(1)) {
+			t.Fatalf("expected Season 1 target (must NOT narrow onto S01E01 Secrets), got %+v", res.PrimaryTarget)
+		}
+	})
+
+	t.Run("Symmetric comparison Breaking Bad Season 5 vs Better Call Saul Season 6", func(t *testing.T) {
+		res := eng.Match(domain.DiscoveredResource{
+			Title: "Breaking Bad Season 5 vs Better Call Saul Season 6",
+		})
+		if res.Matched || res.Outcome != domain.MatchOutcomeMulti {
+			t.Fatalf("expected MatchOutcomeMulti (matched=false), got matched=%v outcome=%q reason=%s",
+				res.Matched, res.Outcome, res.DecisionReason)
+		}
+		if len(res.SecondaryMatches) == 0 || len(res.CompetingCandidates) < 2 {
+			t.Fatalf("expected secondary match and >= 2 competing candidates, got sec=%+v comp=%+v",
+				res.SecondaryMatches, res.CompetingCandidates)
+		}
+	})
+}

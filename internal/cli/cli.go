@@ -121,6 +121,69 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	case "review":
 		return runReview(ctx, g, subArgs, stdout, stderr)
 
+	case "reindex":
+		fs := flag.NewFlagSet("reindex", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		dryRunFlag := fs.Bool("dry-run", true, "preview Matching v2 changes without modifying SQLite (default)")
+		applyFlag := fs.Bool("apply", false, "apply Matching v2 re-evaluation changes to SQLite (preserves human locks)")
+		limitFlag := fs.Int("limit", 0, "maximum number of resources to re-evaluate (0 = all)")
+		onlyVerFlag := fs.Int("only-version", 0, "restrict reindex to resources with match_version == N (0 = all)")
+		if err := fs.Parse(subArgs); err != nil {
+			return err
+		}
+		setFlags := map[string]bool{}
+		fs.Visit(func(f *flag.Flag) {
+			setFlags[f.Name] = true
+		})
+		dryRun := true
+		if setFlags["apply"] && *applyFlag {
+			dryRun = false
+		}
+		if setFlags["dry-run"] {
+			dryRun = *dryRunFlag
+		}
+		var onlyVer *int
+		if setFlags["only-version"] || *onlyVerFlag > 0 {
+			v := *onlyVerFlag
+			onlyVer = &v
+		}
+		return withService(ctx, g, true, stderr, func(svc *pipeline.Service, _ *store.Store, _ config.Config) error {
+			stats, err := svc.Reindex(ctx, pipeline.ReindexOptions{
+				DryRun:      dryRun,
+				Limit:       *limitFlag,
+				OnlyVersion: onlyVer,
+			})
+			if err != nil {
+				return err
+			}
+			if g.JSON {
+				return writeJSON(stdout, stats)
+			}
+			if _, err := fmt.Fprintf(stdout,
+				"reindex (dry_run=%v) completed in %d ms: evaluated=%d changed=%d unchanged=%d matched=%d unmatched=%d high_confidence=%d manual_review=%d unresolved=%d promoted=%d demoted=%d cleared_false_match=%d skipped_locked=%d\n",
+				stats.DryRun, stats.DurationMS, stats.Evaluated, stats.Changed, stats.Unchanged,
+				stats.Matched, stats.Unmatched, stats.HighConfidence, stats.ManualReview, stats.Unresolved,
+				stats.Promoted, stats.Demoted, stats.ClearedFalseMatch, stats.SkippedLocked,
+			); err != nil {
+				return err
+			}
+			for _, d := range stats.Diffs {
+				if _, err := fmt.Fprintf(stdout,
+					"  diff #%d %q: target %s -> %s | category %s -> %s | spoiler %s -> %s | conf %.2f -> %.2f | status %s -> %s [%s]\n",
+					d.ResourceID, d.Title,
+					d.OldTarget, d.NewTarget,
+					d.OldCategory, d.NewCategory,
+					d.OldSpoiler, d.NewSpoiler,
+					d.OldConfidence, d.NewConfidence,
+					d.OldStatus, d.NewStatus,
+					d.MatchOutcome,
+				); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+
 	case "submit":
 		fs := flag.NewFlagSet("submit", flag.ContinueOnError)
 		fs.SetOutput(stderr)
@@ -964,7 +1027,8 @@ Commands:
   catalogue generate   Generate shows YAML from TMDB (--kind tv|movie|both, --strategy, --since)
   bootstrap            Populate work/season/episode metadata (TMDB live or offline fixture)
   discover             Discover video candidates (--provider fixture|jsonl|tmdb|youtube, --channel)
-  match / classify     Run streaming deterministic matching, classification, and spoiler assessment
+  match / classify     Run streaming Matching v2, classification, and spoiler assessment
+  reindex              Offline re-evaluation under Matching v2 (--dry-run default, --apply, --limit, --json)
   review               Inspect matched candidates (--bucket high_confidence|manual_review|unresolved|all)
   submit               Validate (--dry-run default) or submit (--execute) candidates to ExtrasDB
   sync                 Synchronize human review states and availability locks from ExtrasDB

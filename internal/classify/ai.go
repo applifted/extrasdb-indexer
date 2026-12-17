@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/applifted/extrasdb-indexer/internal/domain"
@@ -49,6 +50,24 @@ func (NoopClassifier) Classify(_ context.Context, _ domain.DiscoveredResource, _
 	return nil, nil
 }
 
+// ErrAIBudgetExceeded is returned when per-run or per-day AI classification limits are reached.
+var ErrAIBudgetExceeded = errors.New("ai classification budget exceeded")
+
+// AIBudgetStore tracks persistent daily AI usage (implemented by store.Store).
+type AIBudgetStore interface {
+	GetTodayAPIUsage(ctx context.Context, provider, bucket string) (requests int, units int, err error)
+	RecordAPIUsage(ctx context.Context, provider, bucket string, requestsDelta, unitsDelta int) error
+}
+
+// AIBudgetConfig configures per-run and per-day AI classification guardrails.
+type AIBudgetConfig struct {
+	MaxCallsPerRun          int
+	MaxTokensPerRun         int
+	MaxDailyBudgetUSD       float64
+	EstimatedCostPerCallUSD float64
+	Store                   AIBudgetStore
+}
+
 // HTTPClassifier implements AIClassifier over Gemini or OpenRouter HTTP APIs when explicitly enabled.
 // It makes no network calls until Classify is called.
 type HTTPClassifier struct {
@@ -56,13 +75,25 @@ type HTTPClassifier struct {
 	Model    string
 	Endpoint string
 	Client   *http.Client
+	Budget   AIBudgetConfig
 	apiKey   string
+
+	mu             sync.Mutex
+	runCalls       int
+	pendingCalls   int
+	runTokens      int
+	reservedTokens int
 }
 
-// NewClassifier constructs an AIClassifier from configuration values.
-// It returns NoopClassifier when provider is disabled ("", "none", "off", "disabled"),
-// unsupported, or missing an API key. No network requests are issued during construction.
+// NewClassifier constructs an AIClassifier from configuration values without explicit budget store.
+// Prefer NewClassifierWithBudget for production pipelines.
 func NewClassifier(provider, model, apiKey string) AIClassifier {
+	return NewClassifierWithBudget(provider, model, apiKey, AIBudgetConfig{})
+}
+
+// NewClassifierWithBudget constructs a budget-enforcing AIClassifier from configuration values.
+// It returns NoopClassifier when provider is disabled, unsupported, or missing an API key.
+func NewClassifierWithBudget(provider, model, apiKey string, budget AIBudgetConfig) AIClassifier {
 	p := strings.ToLower(strings.TrimSpace(provider))
 	key := strings.TrimSpace(apiKey)
 	m := strings.TrimSpace(model)
@@ -83,6 +114,7 @@ func NewClassifier(provider, model, apiKey string) AIClassifier {
 			Model:    m,
 			Endpoint: defaultGeminiEndpoint,
 			Client:   &http.Client{Timeout: defaultAITimeout},
+			Budget:   budget,
 			apiKey:   key,
 		}
 	case "openrouter":
@@ -94,6 +126,7 @@ func NewClassifier(provider, model, apiKey string) AIClassifier {
 			Model:    m,
 			Endpoint: defaultOpenRouterEndpoint,
 			Client:   &http.Client{Timeout: defaultAITimeout},
+			Budget:   budget,
 			apiKey:   key,
 		}
 	default:
@@ -105,6 +138,10 @@ func NewClassifier(provider, model, apiKey string) AIClassifier {
 func (c *HTTPClassifier) Classify(ctx context.Context, res domain.DiscoveredResource, target domain.TargetSpec) (*AIHint, error) {
 	if c == nil || strings.TrimSpace(c.apiKey) == "" {
 		return nil, nil
+	}
+	const estTokens = 400
+	if err := c.reserveBudget(ctx, estTokens); err != nil {
+		return nil, err
 	}
 	client := c.Client
 	if client == nil {
@@ -123,13 +160,80 @@ func (c *HTTPClassifier) Classify(ctx context.Context, res domain.DiscoveredReso
 	case "openrouter":
 		rawText, err = c.callOpenRouter(ctx, client, prompt)
 	default:
+		c.releaseReservation(estTokens)
 		return nil, fmt.Errorf("unsupported AI provider %q", c.Provider)
 	}
 	if err != nil {
+		c.releaseReservation(estTokens)
 		return nil, err
 	}
 
+	c.recordUsage(ctx, estTokens, estTokens)
 	return parseAIHintJSON(c.Provider, c.Model, rawText)
+}
+
+func (c *HTTPClassifier) reserveBudget(ctx context.Context, estTokens int) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.Budget.MaxCallsPerRun > 0 && c.runCalls+c.pendingCalls >= c.Budget.MaxCallsPerRun {
+		return fmt.Errorf("%w: max_calls_per_run (%d) reached", ErrAIBudgetExceeded, c.Budget.MaxCallsPerRun)
+	}
+	if c.Budget.MaxTokensPerRun > 0 && c.runTokens+c.reservedTokens+estTokens > c.Budget.MaxTokensPerRun && c.runTokens+c.reservedTokens > 0 {
+		return fmt.Errorf("%w: max_tokens_per_run (%d) reached", ErrAIBudgetExceeded, c.Budget.MaxTokensPerRun)
+	}
+	if c.Budget.Store != nil && c.Budget.MaxDailyBudgetUSD > 0 {
+		estCost := c.Budget.EstimatedCostPerCallUSD
+		if estCost <= 0 {
+			estCost = 0.002
+		}
+		todayCalls, _, err := c.Budget.Store.GetTodayAPIUsage(ctx, "ai", strings.ToLower(c.Provider))
+		if err != nil {
+			return fmt.Errorf("%w: check daily budget: %w", ErrAIBudgetExceeded, err)
+		}
+		projected := float64(todayCalls+c.pendingCalls+1) * estCost
+		if projected > c.Budget.MaxDailyBudgetUSD+1e-9 {
+			return fmt.Errorf("%w: daily budget $%.4f would be exceeded", ErrAIBudgetExceeded, c.Budget.MaxDailyBudgetUSD)
+		}
+	}
+	c.pendingCalls++
+	c.reservedTokens += estTokens
+	return nil
+}
+
+func (c *HTTPClassifier) releaseReservation(estTokens int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.pendingCalls > 0 {
+		c.pendingCalls--
+	}
+	if c.reservedTokens >= estTokens {
+		c.reservedTokens -= estTokens
+	} else {
+		c.reservedTokens = 0
+	}
+}
+
+func (c *HTTPClassifier) recordUsage(ctx context.Context, estTokens, tokens int) {
+	if tokens <= 0 {
+		tokens = estTokens
+	}
+	c.mu.Lock()
+	if c.pendingCalls > 0 {
+		c.pendingCalls--
+	}
+	if c.reservedTokens >= estTokens {
+		c.reservedTokens -= estTokens
+	} else {
+		c.reservedTokens = 0
+	}
+	c.runCalls++
+	c.runTokens += tokens
+	c.mu.Unlock()
+
+	if c.Budget.Store != nil {
+		_ = c.Budget.Store.RecordAPIUsage(ctx, "ai", strings.ToLower(c.Provider), 1, tokens)
+	}
 }
 
 func (c *HTTPClassifier) callGemini(ctx context.Context, client *http.Client, prompt string) (string, error) {

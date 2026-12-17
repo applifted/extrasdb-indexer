@@ -560,10 +560,11 @@ func extractAllInts(s string, minVal, maxVal int) []int {
 }
 
 type episodeTitleMatch struct {
-	entry      episodeEntry
-	confidence float64
-	method     string
-	ambiguous  bool
+	entry           episodeEntry
+	confidence      float64
+	method          string
+	ambiguous       bool
+	isGenericSingle bool
 }
 
 var fillerSuffixTokens = map[string]struct{}{
@@ -599,9 +600,10 @@ func matchEpisodeTitle(rawTitle string, w *workEntry, seasonFilter int) episodeT
 	fullTokens := strings.Fields(normCollapsed)
 
 	type epScore struct {
-		ep     episodeEntry
-		score  float64
-		method string
+		ep              episodeEntry
+		score           float64
+		method          string
+		isGenericSingle bool
 	}
 	var matches []epScore
 
@@ -615,14 +617,16 @@ func matchEpisodeTitle(rawTitle string, w *workEntry, seasonFilter int) episodeT
 
 		bestScore := 0.0
 		bestMethod := ""
+		bestGenericSingle := false
 
 		candidates := buildEpisodeNameForms(ep.rec.Title, ep.rec.OriginalTitle)
 		for _, cand := range candidates {
 			if cand.norm == "" {
 				continue
 			}
-			_, isGenericSingle := genericSingleEpTitles[cand.norm]
+			_, listedGeneric := genericSingleEpTitles[cand.norm]
 			candTokCount := len(cand.tokens)
+			isGenericSingle := candTokCount == 1 && (listedGeneric || isCommonDictionaryWord(cand.norm))
 
 			// 1. Exact residual match (after removing show name + filler words).
 			if residualStr != "" && (residualStr == cand.norm || residualSplitStr == cand.splitNorm) {
@@ -633,11 +637,12 @@ func matchEpisodeTitle(rawTitle string, w *workEntry, seasonFilter int) episodeT
 				if score > bestScore {
 					bestScore = score
 					bestMethod = fmt.Sprintf("exact residual episode title match %q", cand.raw)
+					bestGenericSingle = isGenericSingle
 				}
 				continue
 			}
 
-			// 2. Contiguous phrase match inside full title (for >= 2 token titles, or non-generic single unique words >= 5 chars).
+			// 2. Contiguous phrase match inside full title (for >= 2 token titles, or non-generic single unique words >= 6 chars).
 			if candTokCount >= 2 || (!isGenericSingle && len([]rune(cand.norm)) >= 6) {
 				if ContainsPhrase(normCollapsed, cand.norm) || ContainsPhrase(normSplit, cand.splitNorm) {
 					score := 0.95
@@ -647,6 +652,7 @@ func matchEpisodeTitle(rawTitle string, w *workEntry, seasonFilter int) episodeT
 					if score > bestScore {
 						bestScore = score
 						bestMethod = fmt.Sprintf("phrase match episode title %q", cand.raw)
+						bestGenericSingle = isGenericSingle
 					}
 					continue
 				}
@@ -661,20 +667,27 @@ func matchEpisodeTitle(rawTitle string, w *workEntry, seasonFilter int) episodeT
 						if score > bestScore {
 							bestScore = score
 							bestMethod = fmt.Sprintf("fuzzy residual episode title match %q (%.2f)", cand.raw, sim)
+							bestGenericSingle = false
 						}
 					}
 				}
-				// Sliding window check across full title tokens for embedded multi-word episode title typos.
+				// Sliding window check across full title tokens for embedded multi-word episode title typos,
+				// skipping pure plural/singular inflection differences (e.g. "The Ghoul" vs "The Ghouls")
+				// and known character/lore cue phrases without air-date corroboration.
 				if candTokCount >= 2 && len(fullTokens) >= candTokCount {
 					for i := 0; i <= len(fullTokens)-candTokCount; i++ {
 						win := fullTokens[i : i+candTokCount]
 						winStr := strings.Join(win, " ")
+						if isCueOrInflectionCollision(win, winStr, cand.tokens, cand.norm, w.cuePhrases) {
+							continue
+						}
 						sim := 0.5*TokenJaccard(win, cand.tokens) + 0.5*LevenshteinSimilarity(winStr, cand.norm)
 						if sim >= 0.87 {
 							score := 0.85 + 0.08*sim
 							if score > bestScore {
 								bestScore = score
 								bestMethod = fmt.Sprintf("fuzzy phrase episode title match %q (%.2f)", cand.raw, sim)
+								bestGenericSingle = false
 							}
 						}
 					}
@@ -683,7 +696,7 @@ func matchEpisodeTitle(rawTitle string, w *workEntry, seasonFilter int) episodeT
 		}
 
 		if bestScore > 0 {
-			matches = append(matches, epScore{ep: ep, score: bestScore, method: bestMethod})
+			matches = append(matches, epScore{ep: ep, score: bestScore, method: bestMethod, isGenericSingle: bestGenericSingle})
 		}
 	}
 
@@ -706,9 +719,10 @@ func matchEpisodeTitle(rawTitle string, w *workEntry, seasonFilter int) episodeT
 	}
 
 	return episodeTitleMatch{
-		entry:      matches[0].ep,
-		confidence: matches[0].score,
-		method:     matches[0].method,
+		entry:           matches[0].ep,
+		confidence:      matches[0].score,
+		method:          matches[0].method,
+		isGenericSingle: matches[0].isGenericSingle,
 	}
 }
 
@@ -849,6 +863,34 @@ func parseDate(s string) (time.Time, bool) {
 		}
 	}
 	return time.Time{}, false
+}
+
+func isSeasonPromoOrProduction(normTitle string, res domain.DiscoveredResource) bool {
+	if isPreviewOrTheory(normTitle) {
+		return true
+	}
+	cues := []string{
+		"featurette", "behind the scenes", "bts", "making of", "set tour",
+		"interview", "q and a", "panel", "comic con", "wrap", "underway",
+		"get ready for", "ahead of", "before season", "meet the", "cast",
+	}
+	for _, c := range cues {
+		if ContainsPhrase(normTitle, c) {
+			return true
+		}
+	}
+	if res.SourceKind == "api" && strings.HasPrefix(res.SourceRef, "tmdb:") {
+		return true
+	}
+	return false
+}
+
+func episodeTitleAirDateCorroborated(ep episodeEntry, pubDate time.Time, hasPubDate bool) bool {
+	if !hasPubDate || !ep.hasAirDate {
+		return false
+	}
+	daysPast := pubDate.Sub(ep.airDate).Hours() / 24.0
+	return daysPast >= -2 && daysPast <= 45
 }
 
 func isPreviewOrTheory(normTitle string) bool {
@@ -1230,8 +1272,9 @@ func resolveWorkTarget(res domain.DiscoveredResource, w *workEntry, coord parsed
 
 	case coordSeasonOnly:
 		s := coord.seasons[0]
-		// Check if Stage 5 episode title inside Season s pinpoints an episode!
-		if epTitleRes.confidence > 0 && epTitleRes.entry.rec.SeasonNumber == s {
+		// Check if Stage 5 episode title inside Season s pinpoints a distinct (non-generic or air-date-confirmed) episode!
+		if epTitleRes.confidence > 0 && epTitleRes.entry.rec.SeasonNumber == s &&
+			(!epTitleRes.isGenericSingle || episodeTitleAirDateCorroborated(epTitleRes.entry, pubDate, hasPubDate)) {
 			ep := epTitleRes.entry
 			if okAir, reason := checkPreAir(ep); !okAir {
 				sigs = append(sigs, domain.MatchSignal{Stage: "air_date", Text: reason, Weight: -1.0})
@@ -1255,7 +1298,8 @@ func resolveWorkTarget(res domain.DiscoveredResource, w *workEntry, coord parsed
 		}
 
 		// Pre-air check for whole season when all episodes in season s are >14 days in the future.
-		if hasPubDate && !previewOrTheory && len(w.episodesBySeason[s]) > 0 {
+		// Allow official featurettes, BTS, trailers, teasers, panels, and "get ready for" recaps released pre-season.
+		if hasPubDate && !isSeasonPromoOrProduction(normTitle, res) && len(w.episodesBySeason[s]) > 0 {
 			earliest := w.episodesBySeason[s][0]
 			if earliest.hasAirDate {
 				daysBefore := earliest.airDate.Sub(pubDate).Hours() / 24.0
@@ -1268,6 +1312,10 @@ func resolveWorkTarget(res domain.DiscoveredResource, w *workEntry, coord parsed
 			}
 		}
 
+		seasonConf := 0.95
+		if w.maxSeason > 0 && s > w.maxSeason {
+			seasonConf = 0.86
+		}
 		sigs = append(sigs, domain.MatchSignal{
 			Stage:  "episodes",
 			Text:   fmt.Sprintf("extracted season target S%02d (%s)", s, coord.matchedText),
@@ -1279,7 +1327,7 @@ func resolveWorkTarget(res domain.DiscoveredResource, w *workEntry, coord parsed
 				Season:   domain.IntPtr(s),
 				Ordering: "aired",
 			},
-			confidence: 0.95,
+			confidence: seasonConf,
 			signals:    sigs,
 		}
 
@@ -1352,6 +1400,17 @@ func resolveWorkTarget(res domain.DiscoveredResource, w *workEntry, coord parsed
 				sigs = append(sigs, domain.MatchSignal{Stage: "air_date", Text: reason, Weight: -1.0})
 				return targetResolution{rejected: true, reason: reason, signals: sigs}
 			}
+			epConf := epTitleRes.confidence
+			if epTitleRes.isGenericSingle && !episodeTitleAirDateCorroborated(ep, pubDate, hasPubDate) {
+				if epConf > 0.82 {
+					epConf = 0.82
+				}
+				sigs = append(sigs, domain.MatchSignal{
+					Stage:  "episodes",
+					Text:   fmt.Sprintf("generic 1-word episode title %q capped without air-date corroboration", ep.rec.Title),
+					Weight: -0.10,
+				})
+			}
 			sigs = append(sigs, domain.MatchSignal{
 				Stage:  "episodes",
 				Text:   fmt.Sprintf("%s -> S%02dE%02d", epTitleRes.method, ep.rec.SeasonNumber, ep.rec.EpisodeNumber),
@@ -1364,7 +1423,7 @@ func resolveWorkTarget(res domain.DiscoveredResource, w *workEntry, coord parsed
 					Episode:  domain.IntPtr(ep.rec.EpisodeNumber),
 					Ordering: ep.rec.Ordering,
 				},
-				confidence: epTitleRes.confidence,
+				confidence: epConf,
 				signals:    sigs,
 			}
 		}
@@ -1523,4 +1582,34 @@ func inferSeasonForEpisode(
 	reason := fmt.Sprintf("episode %d is ambiguous across %d seasons without season number or publish date", epNum, len(cands))
 	sigs = append(sigs, domain.MatchSignal{Stage: "episodes", Text: reason, Weight: -0.5})
 	return 0, 0, sigs, reason, true
+}
+
+func isCueOrInflectionCollision(win []string, winStr string, candTokens []string, candNorm string, cuePhrases []string) bool {
+	if winStr == "" || winStr == candNorm {
+		return false
+	}
+	for _, cue := range cuePhrases {
+		if cue == winStr {
+			return true
+		}
+	}
+	if winStr+"s" == candNorm || candNorm+"s" == winStr || winStr+"es" == candNorm || candNorm+"es" == winStr {
+		return true
+	}
+	if len(win) == len(candTokens) && len(win) >= 2 {
+		samePrefix := true
+		for i := 0; i < len(win)-1; i++ {
+			if win[i] != candTokens[i] {
+				samePrefix = false
+				break
+			}
+		}
+		if samePrefix {
+			lw, lc := win[len(win)-1], candTokens[len(candTokens)-1]
+			if lw+"s" == lc || lc+"s" == lw || lw+"es" == lc || lc+"es" == lw {
+				return true
+			}
+		}
+	}
+	return false
 }

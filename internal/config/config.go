@@ -116,9 +116,14 @@ type ServeConfig struct {
 }
 
 type AIConfig struct {
-	Provider  string `yaml:"provider"`
-	Model     string `yaml:"model"`
-	APIKeyEnv string `yaml:"api_key_env"`
+	Enabled                 bool    `yaml:"enabled"`
+	Provider                string  `yaml:"provider"`
+	Model                   string  `yaml:"model"`
+	APIKeyEnv               string  `yaml:"api_key_env"`
+	MaxCallsPerRun          int     `yaml:"max_calls_per_run"`
+	MaxTokensPerRun         int     `yaml:"max_tokens_per_run"`
+	MaxDailyBudgetUSD       float64 `yaml:"max_daily_budget_usd"`
+	EstimatedCostPerCallUSD float64 `yaml:"estimated_cost_per_call_usd"`
 }
 
 // Default returns a safe, offline-ready default configuration.
@@ -191,7 +196,12 @@ func Default() Config {
 			SubmitDryRunOnly: true,
 		},
 		AI: AIConfig{
-			Provider: "none",
+			Enabled:                 false,
+			Provider:                "none",
+			MaxCallsPerRun:          50,
+			MaxTokensPerRun:         100000,
+			MaxDailyBudgetUSD:       1.0,
+			EstimatedCostPerCallUSD: 0.002,
 		},
 	}
 }
@@ -268,6 +278,13 @@ func applyEnvOverrides(cfg *Config, lookup func(string) (string, bool)) error {
 		}
 		cfg.Providers.YouTube.LiveEnabled = b
 	}
+	if v, ok := lookup("EXTRASDB_INDEXER_AI_ENABLED"); ok && strings.TrimSpace(v) != "" {
+		b, err := strconv.ParseBool(strings.TrimSpace(v))
+		if err != nil {
+			return fmt.Errorf("invalid EXTRASDB_INDEXER_AI_ENABLED: %w", err)
+		}
+		cfg.AI.Enabled = b
+	}
 	if v, ok := lookup("EXTRASDB_INDEXER_AI_PROVIDER"); ok && strings.TrimSpace(v) != "" {
 		cfg.AI.Provider = strings.TrimSpace(v)
 	}
@@ -318,6 +335,15 @@ func (c *Config) Validate() error {
 	}
 	if c.ExtrasDB.RequestsPerSecond <= 0 || c.ExtrasDB.Burst < 1 {
 		return errors.New("extrasdb rate limit requests_per_second and burst must be positive")
+	}
+	if c.AI.MaxCallsPerRun < 0 {
+		return errors.New("ai.max_calls_per_run must be >= 0")
+	}
+	if c.AI.MaxTokensPerRun < 0 {
+		return errors.New("ai.max_tokens_per_run must be >= 0")
+	}
+	if c.AI.MaxDailyBudgetUSD < 0 || c.AI.EstimatedCostPerCallUSD < 0 {
+		return errors.New("ai budget fields must be >= 0")
 	}
 	return nil
 }

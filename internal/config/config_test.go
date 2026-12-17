@@ -50,6 +50,9 @@ providers:
 	if cfg.Providers.YouTube.LiveEnabled || cfg.Providers.TMDB.Enabled {
 		t.Fatal("expected restricted live providers disabled by default")
 	}
+	if cfg.AI.Enabled || cfg.AI.MaxCallsPerRun != 50 || cfg.AI.MaxDailyBudgetUSD <= 0 {
+		t.Fatalf("unexpected default AI config: %+v", cfg.AI)
+	}
 }
 
 func TestValidateRejectsExcessiveYouTubeRetention(t *testing.T) {

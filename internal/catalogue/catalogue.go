@@ -1,6 +1,7 @@
 package catalogue
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/applifted/extrasdb-indexer/internal/domain"
+	"github.com/applifted/extrasdb-indexer/internal/match"
 	"github.com/applifted/extrasdb-indexer/internal/store"
 )
 
@@ -26,42 +28,144 @@ type ShowsFile struct {
 
 // ShowDefinition defines one curated show or movie plus disambiguation rules.
 type ShowDefinition struct {
-	Provider              string   `yaml:"provider"`
-	Kind                  string   `yaml:"kind"`
-	TMDBID                string   `yaml:"tmdb_id"`
-	Title                 string   `yaml:"title"`
-	DisplayName           string   `yaml:"display_name"`
-	OriginalTitle         string   `yaml:"original_title"`
-	ReleaseYear           *int     `yaml:"release_year"`
-	OriginalLanguage      string   `yaml:"original_language"`
-	OriginCountry         string   `yaml:"origin_country"`
-	RequireDisambiguation bool     `yaml:"require_disambiguation"`
-	Aliases               []string `yaml:"aliases"`
-	ExcludeTerms          []string `yaml:"exclude_terms"`
+	Provider                      string   `yaml:"provider"`
+	Kind                          string   `yaml:"kind"`
+	TMDBID                        string   `yaml:"tmdb_id"`
+	Title                         string   `yaml:"title"`
+	DisplayName                   string   `yaml:"display_name"`
+	OriginalTitle                 string   `yaml:"original_title"`
+	ReleaseYear                   *int     `yaml:"release_year"`
+	OriginalLanguage              string   `yaml:"original_language"`
+	OriginCountry                 string   `yaml:"origin_country"`
+	RequireDisambiguation         bool     `yaml:"require_disambiguation,omitempty"`
+	RequireDisambiguationExplicit *bool    `yaml:"-"`
+	Aliases                       []string `yaml:"aliases"`
+	ExcludeTerms                  []string `yaml:"exclude_terms"`
+}
+
+// MarshalYAML preserves explicit require_disambiguation=false overrides while omitting default false.
+func (s ShowDefinition) MarshalYAML() (any, error) {
+	type rawShowOut struct {
+		Provider              string   `yaml:"provider"`
+		Kind                  string   `yaml:"kind"`
+		TMDBID                string   `yaml:"tmdb_id"`
+		Title                 string   `yaml:"title"`
+		DisplayName           string   `yaml:"display_name"`
+		OriginalTitle         string   `yaml:"original_title"`
+		ReleaseYear           *int     `yaml:"release_year"`
+		OriginalLanguage      string   `yaml:"original_language"`
+		OriginCountry         string   `yaml:"origin_country"`
+		RequireDisambiguation *bool    `yaml:"require_disambiguation,omitempty"`
+		Aliases               []string `yaml:"aliases"`
+		ExcludeTerms          []string `yaml:"exclude_terms"`
+	}
+	var reqPtr *bool
+	if s.RequireDisambiguation {
+		v := true
+		reqPtr = &v
+	} else if s.RequireDisambiguationExplicit != nil && !*s.RequireDisambiguationExplicit {
+		v := false
+		reqPtr = &v
+	}
+	return rawShowOut{
+		Provider:              s.Provider,
+		Kind:                  s.Kind,
+		TMDBID:                s.TMDBID,
+		Title:                 s.Title,
+		DisplayName:           s.DisplayName,
+		OriginalTitle:         s.OriginalTitle,
+		ReleaseYear:           s.ReleaseYear,
+		OriginalLanguage:      s.OriginalLanguage,
+		OriginCountry:         s.OriginCountry,
+		RequireDisambiguation: reqPtr,
+		Aliases:               s.Aliases,
+		ExcludeTerms:          s.ExcludeTerms,
+	}, nil
+}
+
+// UnmarshalYAML tracks whether require_disambiguation was explicitly set in YAML
+// while enforcing strict KnownFields validation on ShowDefinition entries.
+func (s *ShowDefinition) UnmarshalYAML(value *yaml.Node) error {
+	type rawShowDef struct {
+		Provider              string   `yaml:"provider"`
+		Kind                  string   `yaml:"kind"`
+		TMDBID                string   `yaml:"tmdb_id"`
+		Title                 string   `yaml:"title"`
+		DisplayName           string   `yaml:"display_name"`
+		OriginalTitle         string   `yaml:"original_title"`
+		ReleaseYear           *int     `yaml:"release_year"`
+		OriginalLanguage      string   `yaml:"original_language"`
+		OriginCountry         string   `yaml:"origin_country"`
+		RequireDisambiguation *bool    `yaml:"require_disambiguation"`
+		Aliases               []string `yaml:"aliases"`
+		ExcludeTerms          []string `yaml:"exclude_terms"`
+	}
+	encoded, err := yaml.Marshal(value)
+	if err != nil {
+		return err
+	}
+	var aux rawShowDef
+	dec := yaml.NewDecoder(bytes.NewReader(encoded))
+	dec.KnownFields(true)
+	if err := dec.Decode(&aux); err != nil {
+		return err
+	}
+	s.Provider = aux.Provider
+	s.Kind = aux.Kind
+	s.TMDBID = aux.TMDBID
+	s.Title = aux.Title
+	s.DisplayName = aux.DisplayName
+	s.OriginalTitle = aux.OriginalTitle
+	s.ReleaseYear = aux.ReleaseYear
+	s.OriginalLanguage = aux.OriginalLanguage
+	s.OriginCountry = aux.OriginCountry
+	s.Aliases = aux.Aliases
+	s.ExcludeTerms = aux.ExcludeTerms
+	if aux.RequireDisambiguation != nil {
+		v := *aux.RequireDisambiguation
+		s.RequireDisambiguation = v
+		s.RequireDisambiguationExplicit = &v
+	} else {
+		s.RequireDisambiguation = false
+		s.RequireDisambiguationExplicit = nil
+	}
+	return nil
 }
 
 // WorkMetadata carries resolved TMDB (or offline fixture) work details, seasons, and episodes.
 type WorkMetadata struct {
-	Provider          string
-	Kind              domain.MediaKind
-	ExternalID        string
-	Title             string
-	OriginalTitle     string
-	ReleaseYear       *int
-	OriginCountry     string
-	OriginalLanguage  string
-	ExternalIDs       map[string]string
-	AlternativeTitles []string
-	Seasons           []SeasonSummary
-	Episodes          []EpisodeMeta
-	Videos            []VideoMeta
-	Source            string
+	Provider              string
+	Kind                  domain.MediaKind
+	ExternalID            string
+	Title                 string
+	OriginalTitle         string
+	ReleaseYear           *int
+	OriginCountry         string
+	OriginalLanguage      string
+	PosterPath            string
+	BackdropPath          string
+	Overview              string
+	VoteAverage           float64
+	Popularity            float64
+	Status                string
+	RequireDisambiguation bool
+	ContextKeywords       []string
+	ExternalIDs           map[string]string
+	AlternativeTitles     []string
+	Seasons               []SeasonSummary
+	Episodes              []EpisodeMeta
+	Videos                []VideoMeta
+	Source                string
 }
 
 type SeasonSummary struct {
-	SeasonNumber int  `json:"season_number"`
-	EpisodeCount int  `json:"episode_count"`
-	IsComplete   bool `json:"is_complete"`
+	SeasonNumber int    `json:"season_number"`
+	EpisodeCount int    `json:"episode_count"`
+	IsComplete   bool   `json:"is_complete"`
+	Name         string `json:"name,omitempty"`
+	Overview     string `json:"overview,omitempty"`
+	PosterPath   string `json:"poster_path,omitempty"`
+	AirDate      string `json:"air_date,omitempty"`
 }
 
 type EpisodeMeta struct {
@@ -70,6 +174,9 @@ type EpisodeMeta struct {
 	Title         string `json:"title"`
 	OriginalTitle string `json:"original_title"`
 	AirDate       string `json:"air_date"`
+	Overview      string `json:"overview,omitempty"`
+	StillPath     string `json:"still_path,omitempty"`
+	Runtime       *int   `json:"runtime,omitempty"`
 }
 
 type VideoMeta struct {
@@ -167,42 +274,80 @@ func ImportShows(ctx context.Context, st *store.Store, sf *ShowsFile, maxLimit i
 		limit = maxLimit
 	}
 
-	imported := 0
+	importedItems := make([]domain.CatalogueItem, 0, limit)
 	for i := 0; i < limit; i++ {
 		def := sf.Shows[i]
 		kind := domain.MediaKind(strings.ToLower(strings.TrimSpace(def.Kind)))
 		if kind != domain.MediaKindTV && kind != domain.MediaKindMovie {
-			return imported, fmt.Errorf("invalid media kind %q for %s", def.Kind, def.Title)
+			return 0, fmt.Errorf("invalid media kind %q for %s", def.Kind, def.Title)
 		}
 		provider := strings.ToLower(strings.TrimSpace(def.Provider))
 		if provider == "" {
 			provider = "tmdb"
 		}
 		if provider != "tmdb" {
-			return imported, fmt.Errorf("unsupported catalogue provider %q for %s", def.Provider, def.Title)
+			return 0, fmt.Errorf("unsupported catalogue provider %q for %s", def.Provider, def.Title)
 		}
 		display := strings.TrimSpace(def.DisplayName)
 		if display == "" {
 			display = strings.TrimSpace(def.Title)
 		}
 
-		item := domain.CatalogueItem{
-			Provider:              provider,
-			Kind:                  kind,
-			ExternalID:            strings.TrimSpace(def.TMDBID),
-			Title:                 strings.TrimSpace(def.Title),
-			OriginalTitle:         strings.TrimSpace(def.OriginalTitle),
-			DisplayName:           display,
-			ReleaseYear:           def.ReleaseYear,
-			OriginCountry:         strings.TrimSpace(def.OriginCountry),
-			OriginalLanguage:      strings.TrimSpace(def.OriginalLanguage),
-			Aliases:               def.Aliases,
-			ExcludeTerms:          def.ExcludeTerms,
-			RequireDisambiguation: def.RequireDisambiguation,
-			Enabled:               true,
-			MetadataSource:        "shows_yaml",
+		reqDisambig := def.RequireDisambiguation
+		var reqOverride *bool
+		if def.RequireDisambiguationExplicit != nil {
+			v := *def.RequireDisambiguationExplicit
+			reqDisambig = v
+			reqOverride = &v
 		}
-		if err := st.UpsertCatalogueItem(ctx, &item); err != nil {
+
+		importedItems = append(importedItems, domain.CatalogueItem{
+			Provider:                      provider,
+			Kind:                          kind,
+			ExternalID:                    strings.TrimSpace(def.TMDBID),
+			Title:                         strings.TrimSpace(def.Title),
+			OriginalTitle:                 strings.TrimSpace(def.OriginalTitle),
+			DisplayName:                   display,
+			ReleaseYear:                   def.ReleaseYear,
+			OriginCountry:                 strings.TrimSpace(def.OriginCountry),
+			OriginalLanguage:              strings.TrimSpace(def.OriginalLanguage),
+			Aliases:                       def.Aliases,
+			ExcludeTerms:                  def.ExcludeTerms,
+			RequireDisambiguation:         reqDisambig,
+			RequireDisambiguationOverride: reqOverride,
+			Enabled:                       true,
+			MetadataSource:                "shows_yaml",
+		})
+	}
+
+	// Automatically infer lexical/structural disambiguation across imported titles
+	// and any already-stored titles while honoring explicit YAML overrides.
+	existingItems, err := st.ListCatalogueItems(ctx, false, 1000)
+	if err == nil && len(existingItems) > 0 {
+		allTitles := make([]string, 0, len(importedItems)+len(existingItems))
+		for _, it := range existingItems {
+			allTitles = append(allTitles, it.Title)
+		}
+		for _, it := range importedItems {
+			allTitles = append(allTitles, it.Title)
+		}
+		for i := range importedItems {
+			if importedItems[i].RequireDisambiguationOverride != nil {
+				importedItems[i].RequireDisambiguation = *importedItems[i].RequireDisambiguationOverride
+				continue
+			}
+			amb := match.ClassifyTitleAmbiguity(importedItems[i].Title, importedItems[i].Aliases, allTitles)
+			if amb.RequireDisambiguation {
+				importedItems[i].RequireDisambiguation = true
+			}
+		}
+	} else {
+		match.PopulateCatalogueAmbiguity(importedItems)
+	}
+
+	imported := 0
+	for i := range importedItems {
+		if err := st.UpsertCatalogueItem(ctx, &importedItems[i]); err != nil {
 			return imported, err
 		}
 		imported++
@@ -225,6 +370,11 @@ func Bootstrap(ctx context.Context, st *store.Store, resolver MetadataResolver, 
 	expiresISO := ""
 	if cacheTTL > 0 {
 		expiresISO = now.Add(cacheTTL).Format(time.RFC3339Nano)
+	}
+
+	allTitles := make([]string, 0, len(items))
+	for _, it := range items {
+		allTitles = append(allTitles, it.Title)
 	}
 
 	for _, item := range items {
@@ -254,6 +404,32 @@ func Bootstrap(ctx context.Context, st *store.Store, resolver MetadataResolver, 
 		if meta.ReleaseYear != nil && item.ReleaseYear == nil {
 			item.ReleaseYear = meta.ReleaseYear
 		}
+		if meta.PosterPath != "" {
+			item.PosterPath = meta.PosterPath
+		}
+		if meta.BackdropPath != "" {
+			item.BackdropPath = meta.BackdropPath
+		}
+		if meta.Overview != "" {
+			item.Overview = meta.Overview
+		}
+		if meta.VoteAverage > 0 {
+			item.VoteAverage = meta.VoteAverage
+		}
+		if meta.Popularity > 0 {
+			item.Popularity = meta.Popularity
+		}
+		if meta.Status != "" {
+			item.Status = meta.Status
+		}
+		if len(meta.ContextKeywords) > 0 {
+			item.ContextKeywords = mergeUniqueStrings(item.ContextKeywords, meta.ContextKeywords)
+		}
+		if item.RequireDisambiguationOverride != nil {
+			item.RequireDisambiguation = *item.RequireDisambiguationOverride
+		} else if meta.RequireDisambiguation || match.ClassifyTitleAmbiguity(item.Title, item.Aliases, allTitles).RequireDisambiguation {
+			item.RequireDisambiguation = true
+		}
 		if len(meta.ExternalIDs) > 0 {
 			if item.ExternalIDs == nil {
 				item.ExternalIDs = map[string]string{}
@@ -276,16 +452,23 @@ func Bootstrap(ctx context.Context, st *store.Store, resolver MetadataResolver, 
 
 		var epRecords []domain.EpisodeRecord
 		for _, s := range meta.Seasons {
+			seasonTitle := strings.TrimSpace(s.Name)
+			if seasonTitle == "" {
+				seasonTitle = fmt.Sprintf("Season %d", s.SeasonNumber)
+			}
 			epRecords = append(epRecords, domain.EpisodeRecord{
 				CatalogueItemID: item.ID,
 				SeasonNumber:    s.SeasonNumber,
 				EpisodeNumber:   0,
 				IsSeasonRecord:  true,
 				IsSpecial:       s.SeasonNumber == 0,
-				Title:           fmt.Sprintf("Season %d", s.SeasonNumber),
+				Title:           seasonTitle,
+				AirDate:         s.AirDate,
 				Ordering:        "aired",
 				EpisodeCount:    s.EpisodeCount,
 				IsComplete:      s.IsComplete,
+				Overview:        s.Overview,
+				PosterPath:      s.PosterPath,
 				MetadataExpires: expiresISO,
 			})
 		}
@@ -300,6 +483,9 @@ func Bootstrap(ctx context.Context, st *store.Store, resolver MetadataResolver, 
 				OriginalTitle:   e.OriginalTitle,
 				AirDate:         e.AirDate,
 				Ordering:        "aired",
+				Overview:        e.Overview,
+				StillPath:       e.StillPath,
+				Runtime:         e.Runtime,
 				MetadataExpires: expiresISO,
 			})
 		}
@@ -327,6 +513,13 @@ type fixtureFile struct {
 		ReleaseYear       *int              `json:"release_year"`
 		OriginCountry     string            `json:"origin_country"`
 		OriginalLanguage  string            `json:"original_language"`
+		PosterPath        string            `json:"poster_path,omitempty"`
+		BackdropPath      string            `json:"backdrop_path,omitempty"`
+		Overview          string            `json:"overview,omitempty"`
+		VoteAverage       float64           `json:"vote_average,omitempty"`
+		Popularity        float64           `json:"popularity,omitempty"`
+		Status            string            `json:"status,omitempty"`
+		ContextKeywords   []string          `json:"context_keywords,omitempty"`
 		ExternalIDs       map[string]string `json:"external_ids"`
 		AlternativeTitles []string          `json:"alternative_titles"`
 		Seasons           []SeasonSummary   `json:"seasons"`
@@ -361,6 +554,13 @@ func LoadFixtureMetadataResolver(path string) (*FixtureMetadataResolver, error) 
 			ReleaseYear:       w.ReleaseYear,
 			OriginCountry:     w.OriginCountry,
 			OriginalLanguage:  w.OriginalLanguage,
+			PosterPath:        w.PosterPath,
+			BackdropPath:      w.BackdropPath,
+			Overview:          w.Overview,
+			VoteAverage:       w.VoteAverage,
+			Popularity:        w.Popularity,
+			Status:            w.Status,
+			ContextKeywords:   w.ContextKeywords,
 			ExternalIDs:       w.ExternalIDs,
 			AlternativeTitles: w.AlternativeTitles,
 			Seasons:           w.Seasons,

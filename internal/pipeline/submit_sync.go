@@ -71,6 +71,13 @@ func (s *Service) RunSubmit(ctx context.Context, opts SubmitOptions) (SubmitStat
 		_ = s.Store.FinishJob(context.Background(), jobID, jobStatus, lastID, stats.Inspected, 0, stats.Submitted, stats.Quarantined+stats.RetryableScheduled, "{}")
 	}()
 
+	epsByWork := map[int64][]domain.EpisodeRecord{}
+	if allEps, err := s.Store.ListEpisodesForWork(ctx, 0); err == nil {
+		for _, ep := range allEps {
+			epsByWork[ep.CatalogueItemID] = append(epsByWork[ep.CatalogueItemID], ep)
+		}
+	}
+
 	// Pre-register enabled works when requested (and executing live or preparing validate checks).
 	registeredWorks := map[int64]bool{}
 	if opts.RegisterWorks && !dryRun {
@@ -80,7 +87,7 @@ func (s *Service) RunSubmit(ctx context.Context, opts SubmitOptions) (SubmitStat
 			return stats, err
 		}
 		for _, item := range items {
-			if _, err := s.Client.RegisterWork(ctx, item); err != nil {
+			if _, err := s.Client.RegisterWorkWithEpisodes(ctx, item, epsByWork[item.ID]); err != nil {
 				s.Logger.Warn("register work failed", "tmdb_id", item.ExternalID, "error", err.Error())
 			} else {
 				registeredWorks[item.ID] = true
@@ -121,7 +128,7 @@ func (s *Service) RunSubmit(ctx context.Context, opts SubmitOptions) (SubmitStat
 			stats.Inspected++
 			c := cv.Candidate
 
-			if c.HumanOverrideLocked {
+			if c.HumanOverrideLocked || c.HumanCorrected {
 				stats.SkippedLocked++
 				continue
 			}
@@ -204,7 +211,7 @@ func (s *Service) RunSubmit(ctx context.Context, opts SubmitOptions) (SubmitStat
 				continue
 			}
 
-			if err := s.submitOneCandidate(ctx, cv, worksByID, registeredWorks, idemKey, payloadHash, payload, &stats); err != nil {
+			if err := s.submitOneCandidate(ctx, cv, worksByID, epsByWork, registeredWorks, idemKey, payloadHash, payload, &stats); err != nil {
 				return stats, err
 			}
 		}
@@ -221,6 +228,7 @@ func (s *Service) submitOneCandidate(
 	ctx context.Context,
 	cv store.CandidateView,
 	worksByID map[int64]domain.CatalogueItem,
+	epsByWork map[int64][]domain.EpisodeRecord,
 	registeredWorks map[int64]bool,
 	idemKey, payloadHash string,
 	payload extrasdb.CandidatePayload,
@@ -231,7 +239,7 @@ func (s *Service) submitOneCandidate(
 	if err != nil {
 		if apiErr, ok := err.(*extrasdb.APIError); ok && apiErr.HTTPStatus == 422 && apiErr.Code == "UNMATCHED_WORK" && !registeredWorks[c.CatalogueItemID] {
 			if work, exists := worksByID[c.CatalogueItemID]; exists {
-				if _, regErr := s.Client.RegisterWork(ctx, work); regErr == nil {
+				if _, regErr := s.Client.RegisterWorkWithEpisodes(ctx, work, epsByWork[work.ID]); regErr == nil {
 					registeredWorks[c.CatalogueItemID] = true
 					subRes, err = s.Client.SubmitCandidate(ctx, idemKey, payload)
 				}
@@ -345,6 +353,74 @@ func (s *Service) RunSync(ctx context.Context) (SyncStats, error) {
 	}
 
 	seenRemoteIDs := make(map[string]bool)
+
+	// Pull moderation decisions/corrections first when supported by the token & server.
+	offset := 0
+	for {
+		if ctx.Err() != nil {
+			return stats, ctx.Err()
+		}
+		modResp, modErr := s.Client.ListModerationMappings(ctx, extrasdb.ModerationMappingsQuery{
+			Status: "all",
+			Limit:  100,
+			Offset: offset,
+		})
+		if modErr != nil {
+			var apiErr *extrasdb.APIError
+			if errors.As(modErr, &apiErr) && (apiErr.HTTPStatus == 401 || apiErr.HTTPStatus == 403 || apiErr.HTTPStatus == 404) {
+				s.Logger.Debug("moderation mappings endpoint skipped cleanly", "http_status", apiErr.HTTPStatus)
+				break
+			}
+			return stats, modErr
+		}
+		for _, m := range modResp.Items {
+			seenRemoteIDs[m.ID] = true
+			stats.RemoteMappings++
+			disabled := strings.EqualFold(m.Resource.Availability, "disabled")
+			correctedFrom := ""
+			if m.CorrectedFromID != nil {
+				correctedFrom = strings.TrimSpace(*m.CorrectedFromID)
+			}
+			supersededBy := ""
+			if m.SupersededByID != nil {
+				supersededBy = strings.TrimSpace(*m.SupersededByID)
+			}
+			if m.HumanCorrected || correctedFrom != "" || supersededBy != "" {
+				rows, err := s.Store.MarkCandidateHumanCorrected(ctx, m.ID, m.ReviewState, m.Version, disabled)
+				if err != nil {
+					return stats, err
+				}
+				stats.LocalUpdated += int(rows)
+				stats.HumanLocked += int(rows)
+				if correctedFrom != "" && !seenRemoteIDs[correctedFrom] {
+					seenRemoteIDs[correctedFrom] = true
+					rowsOrig, err := s.Store.MarkCandidateHumanCorrected(ctx, correctedFrom, "withdrawn", m.Version, disabled)
+					if err != nil {
+						return stats, err
+					}
+					stats.LocalUpdated += int(rowsOrig)
+					stats.HumanLocked += int(rowsOrig)
+				}
+				continue
+			}
+
+			rows, err := s.Store.ApplyRemoteSyncState(ctx, m.ID, m.ReviewState, m.Version, disabled)
+			if err != nil {
+				return stats, err
+			}
+			if rows > 0 {
+				stats.LocalUpdated += int(rows)
+				if m.ReviewState == "approved" || m.ReviewState == "rejected" || m.ReviewState == "withdrawn" || disabled {
+					stats.HumanLocked += int(rows)
+				}
+			}
+		}
+		if modResp.NextOffset == nil || *modResp.NextOffset <= offset {
+			break
+		}
+		offset = *modResp.NextOffset
+	}
+
 	for _, item := range items {
 		if ctx.Err() != nil {
 			return stats, ctx.Err()
@@ -357,9 +433,29 @@ func (s *Service) RunSync(ctx context.Context) (SyncStats, error) {
 				return stats, err
 			}
 			for _, m := range resp.Items {
+				if seenRemoteIDs[m.ID] {
+					continue
+				}
 				seenRemoteIDs[m.ID] = true
 				stats.RemoteMappings++
 				disabled := strings.EqualFold(m.Resource.Availability, "disabled")
+				correctedFrom := ""
+				if m.CorrectedFromID != nil {
+					correctedFrom = strings.TrimSpace(*m.CorrectedFromID)
+				}
+				supersededBy := ""
+				if m.SupersededByID != nil {
+					supersededBy = strings.TrimSpace(*m.SupersededByID)
+				}
+				if m.HumanCorrected || correctedFrom != "" || supersededBy != "" {
+					rows, err := s.Store.MarkCandidateHumanCorrected(ctx, m.ID, m.ReviewState, m.Version, disabled)
+					if err != nil {
+						return stats, err
+					}
+					stats.LocalUpdated += int(rows)
+					stats.HumanLocked += int(rows)
+					continue
+				}
 				rows, err := s.Store.ApplyRemoteSyncState(ctx, m.ID, m.ReviewState, m.Version, disabled)
 				if err != nil {
 					return stats, err
@@ -395,7 +491,14 @@ func (s *Service) RunSync(ctx context.Context) (SyncStats, error) {
 				continue
 			}
 			disabled := strings.EqualFold(detail.Resource.Availability, "disabled")
-			if detail.ReviewState != cv.Candidate.RemoteReviewState || detail.Version != cv.Candidate.RemoteVersion || disabled != cv.Candidate.RemoteResourceDisabled {
+			hasHumanCorrection := detail.HumanCorrected ||
+				(detail.CorrectedFromID != nil && strings.TrimSpace(*detail.CorrectedFromID) != "") ||
+				(detail.SupersededByID != nil && strings.TrimSpace(*detail.SupersededByID) != "")
+			if hasHumanCorrection {
+				rows, _ := s.Store.MarkCandidateHumanCorrected(ctx, detail.ID, detail.ReviewState, detail.Version, disabled)
+				stats.LocalUpdated += int(rows)
+				stats.HumanLocked += int(rows)
+			} else if detail.ReviewState != cv.Candidate.RemoteReviewState || detail.Version != cv.Candidate.RemoteVersion || disabled != cv.Candidate.RemoteResourceDisabled {
 				rows, _ := s.Store.ApplyRemoteSyncState(ctx, detail.ID, detail.ReviewState, detail.Version, disabled)
 				stats.LocalUpdated += int(rows)
 			}
