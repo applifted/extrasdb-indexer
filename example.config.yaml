@@ -1,0 +1,74 @@
+# ExtrasDB Indexer Example Configuration
+# All settings may also be overridden via EXTRASDB_INDEXER_* / EXTRASDB_URL / TMDB_API_KEY / YOUTUBE_API_KEY environment variables.
+
+database:
+  path: "./data/indexer.db"
+  busy_timeout_ms: 5000
+
+logging:
+  level: "info"   # debug | info | warn | error
+  format: "text"  # text | json
+
+extrasdb:
+  base_url: "http://127.0.0.1:8787"
+  token_env: "EXTRASDB_PRODUCER_TOKEN"
+  dry_run_default_remote: true
+  category_policy: "v1_strict"   # v1_strict | map_all_compatible
+  request_timeout_seconds: 15
+  max_retries: 4
+  requests_per_second: 2.0
+  burst: 4
+
+catalogue:
+  shows_file: "./shows.example.yaml"
+  initial_limit: 10
+  auto_expand: false
+  metadata_ttl_hours: 168   # 7 days cache refresh for TMDB metadata
+
+providers:
+  fixture:
+    enabled: true
+  jsonl:
+    enabled: true
+    files: []
+  tmdb:
+    enabled: false          # Enable explicitly once TMDB_API_KEY and attribution terms are verified
+    api_key_env: "TMDB_API_KEY"
+    base_url: "https://api.themoviedb.org/3"
+    requests_per_second: 4.0
+    burst: 8
+    cache_ttl_hours: 168
+  youtube:
+    live_enabled: false            # Requires YOUTUBE_API_KEY + policy compliance verification (see PROVIDER-POLICIES.md)
+    targeted_search_enabled: false # Consumes isolated search.list quota (~100 calls/day default)
+    api_key_env: "YOUTUBE_API_KEY"
+    base_url: "https://www.googleapis.com/youtube/v3"
+    requests_per_second: 2.0
+    burst: 4
+    daily_quota_limit: 10000
+    daily_search_call_limit: 50
+    non_authorized_ttl_hours: 720  # 30 calendar days max per YouTube API Developer Policy III.E.4
+    websub:
+      enabled: false
+      hub_url: "https://pubsubhubbub.appspot.com/subscribe"
+      callback_url: ""
+      lease_seconds: 432000
+
+thresholds:
+  high_confidence: 0.95
+  manual_review: 0.75
+
+pipeline:
+  batch_size: 250
+  worker_concurrency: 4
+  max_idle_memory_mb: 30
+
+serve:
+  interval_minutes: 60
+  listen_addr: "127.0.0.1:8090"
+  submit_dry_run_only: true
+
+ai:
+  provider: "none"   # none | gemini | openrouter (optional post-deterministic interface)
+  model: ""
+  api_key_env: ""

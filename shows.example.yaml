@@ -1,0 +1,155 @@
+schema_version: 1
+catalogue_name: initial-10-pilot
+auto_expand: false
+shows:
+  - provider: tmdb
+    kind: tv
+    tmdb_id: "95396"
+    title: "Severance"
+    release_year: 2022
+    original_language: "en"
+    origin_country: "US"
+    aliases:
+      - "Severance Apple TV"
+    exclude_terms:
+      - "Severance 2006"
+      - "Danny Dyer"
+
+  - provider: tmdb
+    kind: tv
+    tmdb_id: "1396"
+    title: "Breaking Bad"
+    release_year: 2008
+    original_language: "en"
+    origin_country: "US"
+    aliases:
+      - "BrBa"
+    exclude_terms:
+      - "El Camino"
+      - "Metastasis"
+
+  - provider: tmdb
+    kind: tv
+    tmdb_id: "60059"
+    title: "Better Call Saul"
+    release_year: 2015
+    original_language: "en"
+    origin_country: "US"
+    aliases:
+      - "BCS"
+    exclude_terms: []
+
+  - provider: tmdb
+    kind: tv
+    tmdb_id: "1399"
+    title: "Game of Thrones"
+    release_year: 2011
+    original_language: "en"
+    origin_country: "US"
+    aliases:
+      - "GoT"
+      - "A Game of Thrones"
+    exclude_terms:
+      - "A Knight of the Seven Kingdoms"
+
+  - provider: tmdb
+    kind: tv
+    tmdb_id: "94997"
+    title: "House of the Dragon"
+    release_year: 2022
+    original_language: "en"
+    origin_country: "US"
+    aliases:
+      - "HOTD"
+    exclude_terms: []
+
+  - provider: tmdb
+    kind: tv
+    tmdb_id: "66732"
+    title: "Stranger Things"
+    release_year: 2016
+    original_language: "en"
+    origin_country: "US"
+    aliases: []
+    exclude_terms:
+      - "The First Shadow stage play"
+
+  - provider: tmdb
+    kind: tv
+    tmdb_id: "100088"
+    title: "The Last of Us"
+    release_year: 2023
+    original_language: "en"
+    origin_country: "US"
+    aliases:
+      - "TLOU"
+      - "The Last of Us HBO"
+    exclude_terms:
+      - "Part II Gameplay"
+      - "Full Gameplay"
+      - "Walkthrough"
+      - "Playthrough"
+      - "PS5"
+      - "Remastered"
+
+  - provider: tmdb
+    kind: tv
+    tmdb_id: "106379"
+    title: "Fallout"
+    release_year: 2024
+    original_language: "en"
+    origin_country: "US"
+    aliases:
+      - "Fallout TV"
+      - "Fallout Prime"
+      - "Fallout Amazon"
+    exclude_terms:
+      - "Fallout 3"
+      - "Fallout 4"
+      - "Fallout New Vegas"
+      - "Fallout 76"
+      - "Mission Impossible Fallout"
+      - "Gameplay"
+      - "Mod Showcase"
+
+  - provider: tmdb
+    kind: tv
+    tmdb_id: "2316"
+    title: "The Office"
+    display_name: "The Office (US)"
+    release_year: 2005
+    original_language: "en"
+    origin_country: "US"
+    require_disambiguation: true
+    aliases:
+      - "The Office US"
+      - "The Office American"
+      - "Dunder Mifflin"
+    exclude_terms:
+      - "The Office UK"
+      - "The Office 2001"
+      - "Ricky Gervais"
+      - "David Brent"
+      - "The Office Australia"
+
+  - provider: tmdb
+    kind: tv
+    tmdb_id: "70523"
+    title: "Dark"
+    display_name: "Dark (2017)"
+    original_title: "Dark"
+    release_year: 2017
+    original_language: "de"
+    origin_country: "DE"
+    require_disambiguation: true
+    aliases:
+      - "Dark Netflix"
+      - "Dark 2017"
+    exclude_terms:
+      - "Dark Matter"
+      - "The Dark Knight"
+      - "Dark Souls"
+      - "Dark Shadows"
+      - "Dark Winds"
+      - "His Dark Materials"
+      - "Dark Crystal"

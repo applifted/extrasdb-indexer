@@ -1,0 +1,22 @@
+# Local SQLite databases & journals
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+data/
+
+# Local config & secret files
+.env
+config.yaml
+config.local.yaml
+*.local.yaml
+
+# Build & report artifacts
+bin/
+dist/
+reports/
+coverage.out
+*.prof
+.DS_Store

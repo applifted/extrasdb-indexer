@@ -1,0 +1,23 @@
+services:
+  extrasdb-indexer:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: extrasdb-indexer:local
+    restart: unless-stopped
+    user: "65532:65532"
+    environment:
+      EXTRASDB_URL: "${EXTRASDB_URL:-http://host.docker.internal:8787}"
+      EXTRASDB_PRODUCER_TOKEN: "${EXTRASDB_PRODUCER_TOKEN:-dev-producer-token-001}"
+      EXTRASDB_INDEXER_DB_PATH: "/data/indexer.db"
+      EXTRASDB_INDEXER_DRY_RUN_REMOTE: "true"
+      EXTRASDB_INDEXER_LOG_LEVEL: "${EXTRASDB_INDEXER_LOG_LEVEL:-info}"
+    volumes:
+      - indexer_data:/data
+      - ./shows.example.yaml:/app/shows.example.yaml:ro
+    ports:
+      - "127.0.0.1:8090:8090"
+    command: ["--config", "/app/example.config.yaml", "serve", "--listen", "0.0.0.0:8090"]
+
+volumes:
+  indexer_data:
