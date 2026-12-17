@@ -34,8 +34,8 @@
         {"season_number": 2, "episode_number": 10, "title": "Cold Harbor", "air_date": "2025-03-21"}
       ],
       "videos": [
-        {"key": "xEQP4VVuyrY", "name": "Severance Season 1 Official Trailer", "site": "YouTube", "type": "Trailer", "language": "en", "scope": "series", "published_at": "2022-01-18T16:00:00Z"},
-        {"key": "d6uP8j0A9Qw", "name": "Severance Season 2 Inside Woe's Hollow Featurette", "site": "YouTube", "type": "Featurette", "language": "en", "scope": "episode", "season": 2, "episode": 4, "published_at": "2025-02-08T18:00:00Z"}
+        {"key": "tmdbSevTr01", "name": "Severance Season 1 Official Trailer", "site": "YouTube", "type": "Trailer", "language": "en", "scope": "series", "published_at": "2022-01-18T16:00:00Z"},
+        {"key": "tmdbSevFt02", "name": "Severance Season 2 Inside Woe's Hollow Featurette", "site": "YouTube", "type": "Featurette", "language": "en", "scope": "episode", "season": 2, "episode": 4, "published_at": "2025-02-08T18:00:00Z"}
       ]
     },
     {
@@ -65,7 +65,7 @@
         {"season_number": 5, "episode_number": 16, "title": "Felina", "air_date": "2013-09-29"}
       ],
       "videos": [
-        {"key": "HhesaQXLuRY", "name": "Breaking Bad Official Series Blooper Reel", "site": "YouTube", "type": "Bloopers", "language": "en", "scope": "series", "published_at": "2013-11-26T17:00:00Z"}
+        {"key": "tmdbBBBlp03", "name": "Breaking Bad Official Series Blooper Reel", "site": "YouTube", "type": "Bloopers", "language": "en", "scope": "series", "published_at": "2013-11-26T17:00:00Z"}
       ]
     },
     {
@@ -125,7 +125,7 @@
         {"season_number": 8, "episode_number": 6, "title": "The Iron Throne", "air_date": "2019-05-19"}
       ],
       "videos": [
-        {"key": "gcTkNV5Vg1E", "name": "Game of Thrones Season 1 Inside the Episode Recap", "site": "YouTube", "type": "Featurette", "language": "en", "scope": "season", "season": 1, "published_at": "2011-06-20T15:00:00Z"}
+        {"key": "tmdbGoTFt04", "name": "Game of Thrones Season 1 Inside the Episode Recap", "site": "YouTube", "type": "Featurette", "language": "en", "scope": "season", "season": 1, "published_at": "2011-06-20T15:00:00Z"}
       ]
     },
     {
@@ -202,7 +202,7 @@
         {"season_number": 1, "episode_number": 9, "title": "Look for the Light", "air_date": "2023-03-12"}
       ],
       "videos": [
-        {"key": "uLtkt8BonwM", "name": "The Last of Us Season 1 Making Of Special", "site": "YouTube", "type": "Behind the Scenes", "language": "en", "scope": "season", "season": 1, "published_at": "2023-03-13T18:00:00Z"}
+        {"key": "tmdbTlouF05", "name": "The Last of Us Season 1 Making Of Special", "site": "YouTube", "type": "Behind the Scenes", "language": "en", "scope": "season", "season": 1, "published_at": "2023-03-13T18:00:00Z"}
       ]
     },
     {
@@ -251,7 +251,7 @@
         {"season_number": 9, "episode_number": 23, "title": "Finale", "air_date": "2013-05-16"}
       ],
       "videos": [
-        {"key": "tO4m8Z0K2qE", "name": "The Office US Season 4 Bloopers and Gag Reel", "site": "YouTube", "type": "Bloopers", "language": "en", "scope": "season", "season": 4, "published_at": "2008-09-02T12:00:00Z"}
+        {"key": "tmdbOffBl06", "name": "The Office US Season 4 Bloopers and Gag Reel", "site": "YouTube", "type": "Bloopers", "language": "en", "scope": "season", "season": 4, "published_at": "2008-09-02T12:00:00Z"}
       ]
     },
     {
